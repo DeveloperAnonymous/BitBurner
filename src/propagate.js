@@ -68,7 +68,7 @@ export async function main(ns) {
         releaseFinishedTargets(ns, busyTargets);
 
         let pool = freeRamByHost(ns, hosts, shareThreadRam);
-        const freeTargets = rankedTargets(ns, servers).slice(0, MAX_TARGETS).filter(target => !busyTargets.has(target));
+        const freeTargets = preppedFirst(ns, rankedTargets(ns, servers)).slice(0, MAX_TARGETS).filter(target => !busyTargets.has(target));
         for (const target of freeTargets) {
             const allotment = { pool, ramShare: totalFreeRam(pool) };
             const launch = isPrepped(ns, target) ? launchWave(ns, target, allotment, scriptRam) : launchPrep(ns, target, allotment, scriptRam);
@@ -218,6 +218,16 @@ function rankedTargets(ns, servers) {
         .filter(entry => entry.score !== null)
         .sort((a, b) => Number(b.score) - Number(a.score))
         .map(entry => entry.server);
+}
+
+/**
+ * Already prepped targets go first, so rising hack levels do not abandon finished preps for new, long ones.
+ * @param {NS} ns
+ * @param {string[]} ranked
+ * @returns {string[]}
+ */
+function preppedFirst(ns, ranked) {
+    return [...ranked.filter(target => isPrepped(ns, target)), ...ranked.filter(target => !isPrepped(ns, target))];
 }
 
 /**
