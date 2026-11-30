@@ -1,14 +1,14 @@
 import { reportFailure } from "/lib/report.js";
+import { moneyScore, respectScore, wantedGain } from "/gang/formulas.js";
 
 const CONFIG = {
-    ascendGain: 1.5,
     minMembersToAscend: 3,
     wantedPenaltyLow: 0.95,
-    wantedPenaltyHigh: 0.99,
-    cleanWantedLevel: 1.01,
+    trainUntilStat: 60,
     equipBudget: 0.5,
     clashChance: 0.6,
     warfareFraction: 0.34,
+    warfareFromMembers: 8,
     maxMembers: 12,
     notInGangSleepMs: 5000,
 };
@@ -20,24 +20,27 @@ const HELPERS = {
 };
 
 const VIGILANTE = "Vigilante Justice";
+const ETHICAL_HACKING = "Ethical Hacking";
 const WARFARE = "Territory Warfare";
-const NON_EARNING_TASKS = new Set(["Unassigned", VIGILANTE, WARFARE]);
-const DIFFICULTY_PENALTY = 4;
+const NON_EARNING_TASKS = new Set(["Unassigned", VIGILANTE, ETHICAL_HACKING, WARFARE]);
 
 /**
- * @typedef {{ name: string, info: GangMemberInfo, bestTask: string | null, score: number }} Row
+ * @typedef {{ name: string, info: GangMemberInfo, bestTask: string | null, score: number, wanted: number }} Row
+ * @typedef {{ gang: GangGenInfo, tasks: GangTaskStats[], rosterFull: boolean }} Scoring
  */
 
 /**
- * Main gang loop, one pass per gang update. The costly calls (ascend, equipment, clash odds) live in one-shot
- * helpers under /gang/ so this script stays small. Keep every file on home.
+ * Main gang loop, one pass per gang update. Each member takes the task with the highest gain by the game's own
+ * formulas (/gang/formulas.js), and while the wanted penalty is too high just enough of the weakest earners go
+ * vigilante to stop wanted rising. The costly calls (ascend, equipment, clash odds) live in one-shot helpers under
+ * /gang/. Keep every file on home.
  * run /gang/gang.js
  * @param {NS} ns
  */
 export async function main(ns) {
     ns.disableLog("ALL");
     let tasks = null;
-    let vigilantes = 0;
+    let vigilanteTask = null;
     let tick = 0;
 
     while (true) {
@@ -51,12 +54,15 @@ export async function main(ns) {
 
         const gang = ns.gang.getGangInformation();
         tasks ??= loadEarningTasks(ns, gang.isHacking);
+        vigilanteTask ??= ns.gang.getTaskStats(gang.isHacking ? ETHICAL_HACKING : VIGILANTE);
         const names = recruitAll(ns);
         const rosterFull = names.length >= CONFIG.maxMembers;
         launchHelpers(ns, tick, gang.isHacking, names.length);
-        vigilantes = nextVigilanteCount(vigilantes, gang);
-        const warriors = rosterFull && gang.territory < 1 && !gang.territoryWarfareEngaged ? Math.floor(names.length * CONFIG.warfareFraction) : 0;
-        vigilantes = assignTasks(ns, { names, tasks, rosterFull, vigilantes, warriors, isHacking: gang.isHacking });
+        const rows = names.map(name => scoreMember(ns, name, { gang, tasks, rosterFull }));
+        const earners = rows.filter(row => row.bestTask).sort((a, b) => a.score - b.score);
+        const vigilantes = balancedVigilanteCount(gang, earners, vigilanteTask);
+        const warriors = names.length >= CONFIG.warfareFromMembers && gang.territory < 1 ? Math.floor(names.length * CONFIG.warfareFraction) : 0;
+        assignTasks(ns, rows, earners, { vigilantes, warriors, isHacking: gang.isHacking, vigilanteName: vigilanteTask.name });
 
         ns.print(`${names.length}/${CONFIG.maxMembers} | penalty ${gang.wantedPenalty.toFixed(3)} | vigilantes ${vigilantes} | warfare ${warriors} | ${rosterFull ? "money" : "respect"} mode`);
     }
@@ -108,8 +114,8 @@ function launchHelpers(ns, tick, isHacking, memberCount) {
     const hackingFlag = isHacking ? 1 : 0;
     const rosterFlag = memberCount >= CONFIG.maxMembers ? 1 : 0;
 
-    launchOnTick(ns, tick, HELPERS.equip, [hackingFlag, CONFIG.equipBudget, CONFIG.ascendGain]);
-    if (memberCount >= CONFIG.minMembersToAscend) launchOnTick(ns, tick, HELPERS.ascend, [CONFIG.ascendGain, hackingFlag]);
+    launchOnTick(ns, tick, HELPERS.equip, [hackingFlag, CONFIG.equipBudget]);
+    if (memberCount >= CONFIG.minMembersToAscend) launchOnTick(ns, tick, HELPERS.ascend, [hackingFlag]);
     launchOnTick(ns, tick, HELPERS.war, [CONFIG.clashChance, rosterFlag]);
 }
 
@@ -131,87 +137,105 @@ function launchOnTick(ns, tick, helper, args) {
 }
 
 /**
- * Adds one vigilante while the wanted penalty is too high and removes one once it recovers.
- * @param {number} current
+ * While the penalty is too high, moves the weakest earners to vigilante until the gang's total wanted gain is no
+ * longer positive. A new gang starts at penalty 0.5 (respect and wanted both 1), so this holds wanted steady while
+ * the others build respect instead of sending everyone to vigilante.
  * @param {GangGenInfo} gang
+ * @param {Row[]} earners weakest first
+ * @param {GangTaskStats} vigilanteTask
  */
-function nextVigilanteCount(current, gang) {
-    if (gang.wantedLevel <= CONFIG.cleanWantedLevel) return 0;
-    if (gang.wantedPenalty < CONFIG.wantedPenaltyLow) return current + 1;
-    if (gang.wantedPenalty > CONFIG.wantedPenaltyHigh && current > 0) return current - 1;
+function balancedVigilanteCount(gang, earners, vigilanteTask) {
+    if (gang.wantedPenalty >= CONFIG.wantedPenaltyLow) return 0;
 
-    return current;
+    let total = earners.reduce((sum, row) => sum + row.wanted, 0);
+    let count = 0;
+
+    for (const row of earners) {
+        if (total <= 0) break;
+
+        total += wantedGain(gang, row.info, vigilanteTask) - row.wanted;
+        count++;
+    }
+
+    return count;
 }
 
 /**
- * Weakest earners go vigilante, strongest build territory power, the rest take their best task.
+ * Weakest earners go vigilante, strongest build territory power, the rest take their best task, untrained members train.
  * @param {NS} ns
- * @param {{ names: string[], tasks: GangTaskStats[], rosterFull: boolean, vigilantes: number, warriors: number, isHacking: boolean }} plan
- * @returns {number} vigilantes actually assigned
+ * @param {Row[]} rows
+ * @param {Row[]} earners weakest first
+ * @param {{ vigilantes: number, warriors: number, isHacking: boolean, vigilanteName: string }} plan
  */
-function assignTasks(ns, plan) {
-    const rows = plan.names.map(name => scoreMember(ns, name, plan.tasks, plan.rosterFull));
-    const earners = rows.filter(row => row.bestTask).sort((a, b) => a.score - b.score);
-    const vigilantes = Math.min(plan.vigilantes, earners.length);
-    const vigilanteNames = new Set(earners.slice(0, vigilantes).map(row => row.name));
-    const warriorNames = new Set(earners.slice(vigilantes).reverse().slice(0, plan.warriors).map(row => row.name));
+function assignTasks(ns, rows, earners, plan) {
+    const vigilanteNames = new Set(earners.slice(0, plan.vigilantes).map(row => row.name));
+    const warriorNames = new Set(earners.slice(plan.vigilantes).reverse().slice(0, plan.warriors).map(row => row.name));
     const trainTask = plan.isHacking ? "Train Hacking" : "Train Combat";
 
     for (const row of rows) {
-        const task = pickTask(row, vigilanteNames, warriorNames, trainTask, ns.gang.getGangInformation().isHacking);
+        const task = pickTask(row, { vigilanteNames, warriorNames, trainTask, vigilanteName: plan.vigilanteName });
         if (row.info.task !== task) ns.gang.setMemberTask(row.name, task);
     }
-
-    return vigilantes;
 }
 
 /**
  * @param {Row} row
- * @param {Set<string>} vigilanteNames
- * @param {Set<string>} warriorNames
- * @param {string} trainTask
+ * @param {{ vigilanteNames: Set<string>, warriorNames: Set<string>, trainTask: string, vigilanteName: string }} roles
  */
-function pickTask(row, vigilanteNames, warriorNames, trainTask, isHacking) {
-    if (!row.bestTask) return trainTask;
-    if (vigilanteNames.has(row.name) && isHacking) return "Ethical Hacking";
-    if (vigilanteNames.has(row.name)) return VIGILANTE;
-    if (warriorNames.has(row.name)) return WARFARE;
+function pickTask(row, roles) {
+    if (!row.bestTask) return roles.trainTask;
+    if (roles.vigilanteNames.has(row.name)) return roles.vigilanteName;
+    if (roles.warriorNames.has(row.name)) return WARFARE;
 
     return row.bestTask;
 }
 
 /**
- * Best task by money once the roster is full, by respect before that.
+ * Best task by money once the roster is full, by respect before that. Members below their training target get no
+ * task, so they train instead of earning almost nothing while raising wanted.
  * @param {NS} ns
  * @param {string} name
- * @param {GangTaskStats[]} tasks
- * @param {boolean} rosterFull
+ * @param {Scoring} scoring
  * @returns {Row}
  */
-function scoreMember(ns, name, tasks, rosterFull) {
+function scoreMember(ns, name, scoring) {
     const info = ns.gang.getMemberInformation(name);
-    let bestTask = null;
+    const untrained = { name, info, bestTask: null, score: 0, wanted: 0 };
+    if (mainStat(info, scoring.gang.isHacking) < trainingTarget(info, scoring.gang.isHacking)) return untrained;
+
+    const value = scoring.rosterFull ? moneyScore : respectScore;
+    let best = null;
     let score = 0;
 
-    for (const task of tasks) {
-        const fit = taskFit(task, info);
-        const value = fit > 0 ? (rosterFull ? task.baseMoney : task.baseRespect) * fit : 0;
-        if (value <= score) continue;
+    for (const task of scoring.tasks) {
+        const taskScore = value(scoring.gang, info, task);
+        if (taskScore <= score) continue;
 
-        score = value;
-        bestTask = task.name;
+        score = taskScore;
+        best = task;
     }
 
-    return { name, info, bestTask, score };
+    if (!best) return untrained;
+
+    return { name, info, bestTask: best.name, score, wanted: wantedGain(scoring.gang, info, best) };
 }
 
 /**
- * @param {GangTaskStats} task
+ * Ascension multipliers make training faster and raise what a member can do, so the target scales with them.
  * @param {GangMemberInfo} member
+ * @param {boolean} isHacking
  */
-function taskFit(task, member) {
-    const weighted = task.hackWeight * member.hack + task.strWeight * member.str + task.defWeight * member.def
-        + task.dexWeight * member.dex + task.agiWeight * member.agi + task.chaWeight * member.cha;
+function trainingTarget(member, isHacking) {
+    const multiplier = isHacking ? member.hack_asc_mult : (member.str_asc_mult + member.def_asc_mult + member.dex_asc_mult + member.agi_asc_mult) / 4;
 
-    return weighted / 100 - DIFFICULTY_PENALTY * task.difficulty;
+    return CONFIG.trainUntilStat * multiplier;
+}
+
+/**
+ * Hack for a hacking gang, the average combat stat otherwise.
+ * @param {GangMemberInfo} member
+ * @param {boolean} isHacking
+ */
+function mainStat(member, isHacking) {
+    return isHacking ? member.hack : (member.str + member.def + member.dex + member.agi) / 4;
 }

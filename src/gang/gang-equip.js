@@ -1,4 +1,4 @@
-import { ascensionGain } from "/gang/ascension.js";
+import { ascendThreshold, ascensionGain } from "/gang/ascension.js";
 
 const HACKING_TYPES = new Set(["Rootkit", "Augmentation"]);
 const COMBAT_TYPES = new Set(["Weapon", "Armor", "Vehicle", "Augmentation"]);
@@ -13,17 +13,16 @@ const ASCEND_SOON_FRACTION = 0.85;
 /**
  * One-shot helper started by gang.js. Buys gear cheapest first within a share of home money.
  * Members close to ascending only get augmentations, since ascending strips every other upgrade.
- * args: [isHacking (1/0), budgetFraction, minAscendGain, runId]
+ * args: [isHacking (1/0), budgetFraction, runId]
  * @param {NS} ns
  */
 export async function main(ns) {
     ns.disableLog("ALL");
     const isHacking = Boolean(ns.args[0]);
     const budgetFraction = Number(ns.args[1]);
-    const minAscendGain = Number(ns.args[2]);
 
     const items = listItems(ns, isHacking);
-    const buyers = ns.gang.getMemberNames().map(name => ({ name, keepsGear: !ascendsSoon(ns, name, isHacking, minAscendGain) }));
+    const buyers = ns.gang.getMemberNames().map(name => ({ name, keepsGear: !ascendsSoon(ns, name, isHacking) }));
     let budget = ns.getServerMoneyAvailable("home") * budgetFraction;
 
     for (const item of items) {
@@ -51,12 +50,12 @@ function listItems(ns, isHacking) {
  * @param {NS} ns
  * @param {string} name
  * @param {boolean} isHacking
- * @param {number} minAscendGain
  */
-function ascendsSoon(ns, name, isHacking, minAscendGain) {
+function ascendsSoon(ns, name, isHacking) {
     const result = ns.gang.getAscensionResult(name);
+    if (!result) return false;
 
-    return Boolean(result) && ascensionGain(result, isHacking) >= minAscendGain * ASCEND_SOON_FRACTION;
+    return ascensionGain(result, isHacking) >= ascendThreshold(ns.gang.getMemberInformation(name), isHacking) * ASCEND_SOON_FRACTION;
 }
 
 /**
