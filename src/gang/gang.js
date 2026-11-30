@@ -158,7 +158,7 @@ function assignTasks(ns, plan) {
     const trainTask = plan.isHacking ? "Train Hacking" : "Train Combat";
 
     for (const row of rows) {
-        const task = pickTask(row, vigilanteNames, warriorNames, trainTask);
+        const task = pickTask(row, vigilanteNames, warriorNames, trainTask, ns.gang.getGangInformation().isHacking);
         if (row.info.task !== task) ns.gang.setMemberTask(row.name, task);
     }
 
@@ -171,8 +171,9 @@ function assignTasks(ns, plan) {
  * @param {Set<string>} warriorNames
  * @param {string} trainTask
  */
-function pickTask(row, vigilanteNames, warriorNames, trainTask) {
+function pickTask(row, vigilanteNames, warriorNames, trainTask, isHacking) {
     if (!row.bestTask) return trainTask;
+    if (vigilanteNames.has(row.name) && isHacking) return "Ethical Hacking";
     if (vigilanteNames.has(row.name)) return VIGILANTE;
     if (warriorNames.has(row.name)) return WARFARE;
 
