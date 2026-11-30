@@ -47,7 +47,7 @@ export const CRAWLER_FILES = [
  * @param {string} text
  */
 export function report(ns, kind, text) {
-    ns.writePort(REPORT_PORT, { host: ns.getHostname(), kind, text });
+    ns.port.write(REPORT_PORT, { host: ns.getHostname(), kind, text });
 }
 
 /**

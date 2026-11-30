@@ -32,7 +32,7 @@ export async function main(ns) {
             stasisCheckedAt = Date.now();
         }
 
-        for (let entry = ns.readPort(REPORT_PORT); entry !== EMPTY_PORT; entry = ns.readPort(REPORT_PORT)) {
+        for (let entry = ns.port.read(REPORT_PORT); entry !== EMPTY_PORT; entry = ns.port.read(REPORT_PORT)) {
             /** @type {{ host: string, kind: import("/dnet/shared.js").ReportKind, text: string }} */
             const report = entry;
             rememberHost(ns, knownHosts, report.host);
@@ -47,7 +47,7 @@ export async function main(ns) {
         }
 
         ns.ui.setTailTitle(incomeTitle(ns, moneyMentioned, startedAt));
-        await ns.nextPortWrite(REPORT_PORT);
+        await ns.port.nextWrite(REPORT_PORT);
     }
 }
 
@@ -68,8 +68,8 @@ function incomeTitle(ns, money, startedAt) {
  * @param {NS} ns
  */
 function announceVersion(ns) {
-    ns.clearPort(VERSION_PORT);
-    ns.writePort(VERSION_PORT, CRAWLER_VERSION);
+    ns.port.clear(VERSION_PORT);
+    ns.port.write(VERSION_PORT, CRAWLER_VERSION);
     ns.print(`Announced crawler v${CRAWLER_VERSION}; older crawlers will shut down`);
 }
 
@@ -106,8 +106,8 @@ function postStasisTarget(ns, knownHosts, previous) {
     const candidates = linked.length < ns.dnet.getStasisLinkLimit() ? stasisCandidates(ns, knownHosts, linked) : [];
     const target = previous !== null && candidates.includes(previous) ? previous : (candidates[0] ?? null);
 
-    ns.clearPort(STASIS_PORT);
-    if (target !== null) ns.writePort(STASIS_PORT, target);
+    ns.port.clear(STASIS_PORT);
+    if (target !== null) ns.port.write(STASIS_PORT, target);
     if (target !== previous) ns.print(target === null ? `Stasis links: ${linked.length}/${ns.dnet.getStasisLinkLimit()} used (${linked.join(", ") || "none"})` : `Stasis link target: ${target}`);
 
     return target;

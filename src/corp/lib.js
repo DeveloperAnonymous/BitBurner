@@ -15,7 +15,7 @@ import { DIVISION_PLANS, GROWTH_ROUND, STATUS_PORT } from "/corp/config.js";
  */
 export function relay(ns, line) {
     ns.print(line);
-    ns.writePort(STATUS_PORT, `${ns.getScriptName()}: ${line}`);
+    ns.port.write(STATUS_PORT, `${ns.getScriptName()}: ${line}`);
 }
 
 /**
@@ -25,7 +25,7 @@ export function relay(ns, line) {
  */
 export function fail(ns, message) {
     reportFailure(ns, message);
-    ns.writePort(STATUS_PORT, `${ns.getScriptName()}: FAILED: ${message}`);
+    ns.port.write(STATUS_PORT, `${ns.getScriptName()}: FAILED: ${message}`);
 }
 
 /**

@@ -42,7 +42,7 @@ export async function main(ns) {
         const cracking = crackersRunning(ns, here);
         const neighbors = ns.dnet.probe().filter(host => !cracking.has(host));
         const jobs = neighbors.filter(host => needsCrawler(ns, host)).map(host => crackJob(ns, host, "crawl"));
-        const stasisTarget = ns.peek(STASIS_PORT);
+        const stasisTarget = ns.port.peek(STASIS_PORT);
         if (awaitsStasis(ns, neighbors, stasisTarget)) jobs.push(crackJob(ns, stasisTarget, "stasis"));
 
         for (const job of jobs) startCracker(ns, here, job, crackRecords);
@@ -60,7 +60,7 @@ export async function main(ns) {
  * @param {NS} ns
  */
 function isOutdated(ns) {
-    const announced = ns.peek(VERSION_PORT);
+    const announced = ns.port.peek(VERSION_PORT);
 
     return typeof announced === "number" && announced !== VERSION;
 }

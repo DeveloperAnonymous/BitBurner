@@ -47,7 +47,7 @@ export async function main(ns) {
         return;
     }
 
-    ns.clearPort(STATUS_PORT);
+    ns.port.clear(STATUS_PORT);
     ns.write(OFFER_HISTORY_FILE, "", "w");
 
     while (true) {
@@ -153,7 +153,7 @@ function reportNotStarted(ns, script) {
 
 /** @param {NS} ns */
 function printTaskReports(ns) {
-    for (let line = ns.readPort(STATUS_PORT); line !== EMPTY_PORT; line = ns.readPort(STATUS_PORT)) {
+    for (let line = ns.port.read(STATUS_PORT); line !== EMPTY_PORT; line = ns.port.read(STATUS_PORT)) {
         ns.print(line);
     }
 }
