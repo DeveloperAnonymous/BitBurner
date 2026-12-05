@@ -2,6 +2,8 @@ import { SOLVERS } from "/contracts/solvers.js";
 
 const SCAN_INTERVAL_MS = 60000;
 const DARKNET_HOSTS_FILE = "dnet/hosts.txt";
+// ns.ls throws "Invalid host" on the TOR darkweb node, which scan still lists.
+const UNLISTABLE_HOSTS = new Set(["darkweb"]);
 
 /** @param {NS} ns */
 export async function main(ns) {
@@ -48,7 +50,7 @@ function findContracts(ns) {
 
     const darknet = ns.read(DARKNET_HOSTS_FILE).split("\n").filter(host => host !== "" && ns.serverExists(host));
 
-    return [...new Set([...seen, ...darknet])].flatMap(host => ns.ls(host, ".cct").map(file => ({ host, file })));
+    return [...new Set([...seen, ...darknet])].filter(host => !UNLISTABLE_HOSTS.has(host)).flatMap(host => ns.ls(host, ".cct").map(file => ({ host, file })));
 }
 
 /**

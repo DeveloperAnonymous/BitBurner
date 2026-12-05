@@ -104,7 +104,7 @@ function allocationWeight(stock) {
  * @returns {Target[]}
  */
 function allocationTargets(ns, quotes) {
-    const picks = quotes.filter(stock => stock.forecast >= BUY_FORECAST).sort((a, b) => expectedReturn(b) - expectedReturn(a));
+    const picks = quotes.filter(stock => stock.forecast >= BUY_FORECAST && allocationWeight(stock) > 0).sort((a, b) => expectedReturn(b) - expectedReturn(a));
     const held = quotes.filter(stock => stock.owned > 0 && !picks.includes(stock));
     let budget = Math.max(0, stockBudget(ns, quotes) - value(held));
     /** @type {Map<Quote, number>} */
