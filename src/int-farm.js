@@ -1,91 +1,88 @@
 /** @param {NS} ns
- *  Intelligence farmer using manual hacking. BEST EFFORT: not tested in the game.
+ *  Intelligence farmer: join every pending faction invite (7.5 int exp each), soft reset, repeat.
  *
- *  Usage:  run int-farm.js [--target <server>] [--until <int level>]
- *   --target  server to hack (default: the highest-level rooted server you can hack)
- *   --until   stop once Intelligence reaches this level
+ *  Usage:  run /int-farm.js --until <int level>
+ *   The goal is saved to /int-farm-until.txt, because softReset restarts this script without args.
  *
- *  Requirements:
- *   - Intelligence only exists if you own Source-File 5 (or are in BitNode 5).
- *     Without it, no Intelligence experience is gained at all.
- *   - ns.singularity.* needs Source-File 4 (or BitNode 4). Each SF4 level cuts its RAM cost
- *     (level 1 is very expensive, level 3 is cheap), so you may need a big home server.
- *   - You need at least one server with root access that you can hack.
- *
- *  Every hack it logs how much Intelligence exp you gained, so you can see whether it is
- *  working and how fast. That number is the real test of whether this method is worth it.
+ *  Each soft reset wipes money, servers and progress since the last install, so a manual start is
+ *  refused past FRESH_RESET_MS after an install or soft reset, or with purchased augs not installed.
+ *  Needs Source-File 4 (Singularity) and Source-File 5 (Intelligence).
  */
+const SCRIPT = "/int-farm.js";
+const GOAL_FILE = "/int-farm-until.txt";
+const FRESH_RESET_MS = 5 * 60 * 1000;
+
+/** @param {NS} ns */
 export async function main(ns) {
   ns.disableLog("ALL");
-  const f = ns.flags([["target", ""], ["until", 0]]);
+  const startGoal = Number(ns.flags([["until", 0]]).until);
+  if (startGoal > 0) {
+    const startBlocker = findStartBlocker(ns);
+    if (startBlocker) {
+      stop(ns, startBlocker);
 
-  const reset = ns.getResetInfo();
-  const hasSF = (n) => reset.currentNode === n || (reset.ownedSF.get(n) || 0) > 0;
-  if (!hasSF(5)) {
-    ns.tprint("int-farm.js: you don't have Source-File 5 (and aren't in BitNode 5), so Intelligence is locked and nothing you do will train it. Destroy BitNode-5 first.");
-    return;
-  }
-  if (!hasSF(4)) {
-    ns.tprint("int-farm.js: manual hacking from a script needs the Singularity API (Source-File 4 or BitNode 4). You don't have it.");
-    return;
-  }
-
-  // map the network once: prev[server] = the server you reach it from
-  const prev = { home: null };
-  const queue = ["home"];
-  while (queue.length) {
-    const h = queue.shift();
-    for (const n of ns.scan(h)) if (!(n in prev)) { prev[n] = h; queue.push(n); }
-  }
-  const pathTo = (t) => {
-    const p = [];
-    for (let h = t; h !== null; h = prev[h]) p.unshift(h);
-    return p;
-  };
-  const pick = () => {
-    const lvl = ns.getPlayer().skills.hacking;
-    let best = null;
-    for (const h of Object.keys(prev)) {
-      if (h === "home") continue;
-      const s = ns.getServer(h);
-      if (!s.hasAdminRights || s.purchasedByPlayer || s.requiredHackingSkill > lvl) continue;
-      if (!best || s.requiredHackingSkill > best.req) best = { h, req: s.requiredHackingSkill };
-    }
-    return best && best.h;
-  };
-
-  let current = null;
-  let count = 0;
-  let lastExp = ns.getPlayer().exp.intelligence;
-  ns.print(`start: Intelligence level ${ns.getPlayer().skills.intelligence}, exp ${lastExp}`);
-
-  while (true) {
-    const target = f.target || pick();
-    if (!target || !(target in prev)) {
-      ns.print("no rooted, hackable server found; retrying in 10s");
-      await ns.sleep(10000);
-      continue;
-    }
-    if (target !== current) {
-      ns.singularity.connect("home");
-      for (const hop of pathTo(target).slice(1)) {
-        if (!ns.singularity.connect(hop)) { ns.print(`couldn't connect to ${hop}`); break; }
-      }
-      current = target;
-      ns.print(`now hacking ${target}`);
-    }
-
-    await ns.singularity.manualHack();
-    count++;
-    const p = ns.getPlayer();
-    const gained = p.exp.intelligence - lastExp;
-    lastExp = p.exp.intelligence;
-    ns.print(`hack #${count} on ${target}: Intelligence level ${p.skills.intelligence}, exp +${gained.toFixed(4)}`);
-
-    if (f.until && p.skills.intelligence >= Number(f.until)) {
-      ns.tprint(`int-farm.js: reached Intelligence ${p.skills.intelligence}. Stopping.`);
       return;
     }
-    if (count % 20 === 0 && !f.target) current = null; // re-pick: your hacking level has grown
+
+    ns.write(GOAL_FILE, String(startGoal), "w");
   }
+
+  const goal = Number(ns.read(GOAL_FILE));
+  const intelligence = ns.getPlayer().skills.intelligence;
+  if (!(goal > 0)) {
+    stop(ns, `no goal. Start with: run ${SCRIPT} --until <int level>`);
+
+    return;
+  }
+
+  if (intelligence >= goal) {
+    stop(ns, `reached Intelligence ${intelligence} (goal ${goal}).`);
+
+    return;
+  }
+
+  const invites = ns.singularity.checkFactionInvitations();
+  if (invites.length === 0) {
+    stop(ns, `no faction invites to join (Intelligence ${intelligence}).`);
+
+    return;
+  }
+
+  joinAll(ns, invites);
+  ns.singularity.softReset(SCRIPT);
+}
+
+/** @param {NS} ns */
+function findStartBlocker(ns) {
+  const reset = ns.getResetInfo();
+  const hasSourceFile = (/** @type {number} */ n) => reset.currentNode === n || (reset.ownedSF.get(n) ?? 0) > 0;
+  if (!hasSourceFile(5)) return "no Source-File 5: Intelligence is locked.";
+  if (!hasSourceFile(4)) return "no Source-File 4: Singularity is locked.";
+
+  const sinceReset = Date.now() - reset.lastAugReset;
+  if (sinceReset > FRESH_RESET_MS) return "last reset is over 5 minutes old; install augs or soft reset first, or that progress is lost.";
+
+  const queuedAugs = ns.singularity.getOwnedAugmentations(true).length - ns.singularity.getOwnedAugmentations(false).length;
+  if (queuedAugs > 0) return `${queuedAugs} purchased augs not installed; a soft reset would lose them.`;
+
+  return "";
+}
+
+/**
+ * @param {NS} ns
+ * @param {FactionName[]} factions
+ */
+function joinAll(ns, factions) {
+  for (const faction of factions) {
+    if (!ns.singularity.joinFaction(faction)) ns.tprint(`int-farm.js: could not join ${faction}`);
+  }
+}
+
+/**
+ * @param {NS} ns
+ * @param {string} reason
+ */
+function stop(ns, reason) {
+  ns.rm(GOAL_FILE);
+  ns.tprint(`int-farm.js stopped: ${reason}`);
 }
