@@ -1,10 +1,12 @@
 import { reportFailure } from "/lib/report.js";
 import { moneyScore, respectScore, wantedGain } from "/gang/formulas.js";
+import { loadEarningTasks, statImportance } from "/gang/stats.js";
 
 const CONFIG = {
     minMembersToAscend: 3,
     wantedPenaltyLow: 0.95,
     trainUntilStat: 60,
+    minTrainingImportance: 0.08,
     equipBudget: 0.5,
     clashChance: 0.6,
     warfareFraction: 0.34,
@@ -22,11 +24,19 @@ const HELPERS = {
 const VIGILANTE = "Vigilante Justice";
 const ETHICAL_HACKING = "Ethical Hacking";
 const WARFARE = "Territory Warfare";
-const NON_EARNING_TASKS = new Set(["Unassigned", VIGILANTE, ETHICAL_HACKING, WARFARE]);
+
+// Training tasks and the stats each one raises. Train Hacking and Train Charisma put all their exp into one stat, so a
+// single stat trains several times faster there than under Train Combat, which splits it across four.
+const TRAINING_GROUPS = [
+    { task: "Train Combat", stats: ["str", "def", "dex", "agi"] },
+    { task: "Train Hacking", stats: ["hack"] },
+    { task: "Train Charisma", stats: ["cha"] },
+];
 
 /**
- * @typedef {{ name: string, info: GangMemberInfo, bestTask: string | null, score: number, wanted: number }} Row
- * @typedef {{ gang: GangGenInfo, tasks: GangTaskStats[], rosterFull: boolean }} Scoring
+ * @typedef {{ name: string, info: GangMemberInfo, bestTask: string | null, train: string, score: number, wanted: number }} Row
+ * @typedef {{ task: string, stats: string[] }} TrainingGroup
+ * @typedef {{ gang: GangGenInfo, tasks: GangTaskStats[], groups: TrainingGroup[], rosterFull: boolean }} Scoring
  */
 
 /**
@@ -40,6 +50,7 @@ const NON_EARNING_TASKS = new Set(["Unassigned", VIGILANTE, ETHICAL_HACKING, WAR
 export async function main(ns) {
     ns.disableLog("ALL");
     let tasks = null;
+    let groups = null;
     let vigilanteTask = null;
     let tick = 0;
 
@@ -54,29 +65,19 @@ export async function main(ns) {
 
         const gang = ns.gang.getGangInformation();
         tasks ??= loadEarningTasks(ns, gang.isHacking);
+        groups ??= relevantTrainingGroups(statImportance(tasks), gang.isHacking);
         vigilanteTask ??= ns.gang.getTaskStats(gang.isHacking ? ETHICAL_HACKING : VIGILANTE);
         const names = recruitAll(ns);
         const rosterFull = names.length >= CONFIG.maxMembers;
         launchHelpers(ns, tick, gang.isHacking, names.length);
-        const rows = names.map(name => scoreMember(ns, name, { gang, tasks, rosterFull }));
+        const rows = names.map(name => scoreMember(ns, name, { gang, tasks, groups, rosterFull }));
         const earners = rows.filter(row => row.bestTask).sort((a, b) => a.score - b.score);
         const vigilantes = balancedVigilanteCount(gang, earners, vigilanteTask);
         const warriors = names.length >= CONFIG.warfareFromMembers && gang.territory < 1 ? Math.floor(names.length * CONFIG.warfareFraction) : 0;
-        assignTasks(ns, rows, earners, { vigilantes, warriors, isHacking: gang.isHacking, vigilanteName: vigilanteTask.name });
+        assignTasks(ns, rows, earners, { vigilantes, warriors, vigilanteName: vigilanteTask.name });
 
         ns.print(`${names.length}/${CONFIG.maxMembers} | penalty ${gang.wantedPenalty.toFixed(3)} | vigilantes ${vigilantes} | warfare ${warriors} | ${rosterFull ? "money" : "respect"} mode`);
     }
-}
-
-/**
- * @param {NS} ns
- * @param {boolean} isHacking
- * @returns {GangTaskStats[]}
- */
-function loadEarningTasks(ns, isHacking) {
-    return ns.gang.getTaskNames()
-        .map(name => ns.gang.getTaskStats(name))
-        .filter(task => !NON_EARNING_TASKS.has(task.name) && !task.name.startsWith("Train") && task.baseWanted >= 0 && (isHacking ? task.isHacking : task.isCombat));
 }
 
 /**
@@ -165,25 +166,24 @@ function balancedVigilanteCount(gang, earners, vigilanteTask) {
  * @param {NS} ns
  * @param {Row[]} rows
  * @param {Row[]} earners weakest first
- * @param {{ vigilantes: number, warriors: number, isHacking: boolean, vigilanteName: string }} plan
+ * @param {{ vigilantes: number, warriors: number, vigilanteName: string }} plan
  */
 function assignTasks(ns, rows, earners, plan) {
     const vigilanteNames = new Set(earners.slice(0, plan.vigilantes).map(row => row.name));
     const warriorNames = new Set(earners.slice(plan.vigilantes).reverse().slice(0, plan.warriors).map(row => row.name));
-    const trainTask = plan.isHacking ? "Train Hacking" : "Train Combat";
 
     for (const row of rows) {
-        const task = pickTask(row, { vigilanteNames, warriorNames, trainTask, vigilanteName: plan.vigilanteName });
+        const task = pickTask(row, { vigilanteNames, warriorNames, vigilanteName: plan.vigilanteName });
         if (row.info.task !== task) ns.gang.setMemberTask(row.name, task);
     }
 }
 
 /**
  * @param {Row} row
- * @param {{ vigilanteNames: Set<string>, warriorNames: Set<string>, trainTask: string, vigilanteName: string }} roles
+ * @param {{ vigilanteNames: Set<string>, warriorNames: Set<string>, vigilanteName: string }} roles
  */
 function pickTask(row, roles) {
-    if (!row.bestTask) return roles.trainTask;
+    if (!row.bestTask) return row.train;
     if (roles.vigilanteNames.has(row.name)) return roles.vigilanteName;
     if (roles.warriorNames.has(row.name)) return WARFARE;
 
@@ -191,8 +191,8 @@ function pickTask(row, roles) {
 }
 
 /**
- * Best task by money once the roster is full, by respect before that. Members below their training target get no
- * task, so they train instead of earning almost nothing while raising wanted.
+ * Best task by money once the roster is full, by respect before that. A member below the training target of any stat
+ * the tasks rely on trains the most lacking one, instead of earning almost nothing while raising wanted.
  * @param {NS} ns
  * @param {string} name
  * @param {Scoring} scoring
@@ -200,8 +200,9 @@ function pickTask(row, roles) {
  */
 function scoreMember(ns, name, scoring) {
     const info = ns.gang.getMemberInformation(name);
-    const untrained = { name, info, bestTask: null, score: 0, wanted: 0 };
-    if (mainStat(info, scoring.gang.isHacking) < trainingTarget(info, scoring.gang.isHacking)) return untrained;
+    const need = mostNeededTraining(info, scoring.groups);
+    const training = { name, info, bestTask: null, train: need.task, score: 0, wanted: 0 };
+    if (need.ratio < 1) return training;
 
     const value = scoring.rosterFull ? moneyScore : respectScore;
     let best = null;
@@ -215,27 +216,45 @@ function scoreMember(ns, name, scoring) {
         best = task;
     }
 
-    if (!best) return untrained;
+    if (!best) return training;
 
-    return { name, info, bestTask: best.name, score, wanted: wantedGain(scoring.gang, info, best) };
+    return { name, info, bestTask: best.name, train: need.task, score, wanted: wantedGain(scoring.gang, info, best) };
 }
 
 /**
- * Ascension multipliers make training faster and raise what a member can do, so the target scales with them.
- * @param {GangMemberInfo} member
+ * The training groups worth running: those holding stats the earning tasks put real weight on. A combat gang's tasks
+ * also weigh hack and charisma (a member with both near 1 earns a fraction of what the same combat stats could),
+ * so those get trained too. A hacking gang with no combat weight in its tasks never trains combat.
+ * @param {Record<string, number>} importance
  * @param {boolean} isHacking
+ * @returns {TrainingGroup[]}
  */
-function trainingTarget(member, isHacking) {
-    const multiplier = isHacking ? member.hack_asc_mult : (member.str_asc_mult + member.def_asc_mult + member.dex_asc_mult + member.agi_asc_mult) / 4;
+function relevantTrainingGroups(importance, isHacking) {
+    const groups = TRAINING_GROUPS.filter(group => group.stats.reduce((sum, stat) => sum + importance[stat], 0) >= CONFIG.minTrainingImportance);
 
-    return CONFIG.trainUntilStat * multiplier;
+    return groups.length > 0 ? groups : [TRAINING_GROUPS[isHacking ? 1 : 0]];
 }
 
 /**
- * Hack for a hacking gang, the average combat stat otherwise.
+ * The group furthest below its training target. A ratio under 1 means it still needs training. A stat's target is
+ * trainUntilStat times its own ascension multiplier, because multipliers raise stats and speed up training.
  * @param {GangMemberInfo} member
- * @param {boolean} isHacking
+ * @param {TrainingGroup[]} groups
+ * @returns {{ task: string, ratio: number }}
  */
-function mainStat(member, isHacking) {
-    return isHacking ? member.hack : (member.str + member.def + member.dex + member.agi) / 4;
+function mostNeededTraining(member, groups) {
+    let needed = { task: groups[0].task, ratio: Infinity };
+
+    for (const group of groups) {
+        const stat = average(group.stats.map(name => member[name]));
+        const target = average(group.stats.map(name => CONFIG.trainUntilStat * member[`${name}_asc_mult`]));
+        if (stat / target < needed.ratio) needed = { task: group.task, ratio: stat / target };
+    }
+
+    return needed;
+}
+
+/** @param {number[]} values */
+function average(values) {
+    return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
