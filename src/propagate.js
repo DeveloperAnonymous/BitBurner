@@ -20,6 +20,8 @@ const MIN_MONEY_FOR_GROWTH = 1;
 const MAX_STOLEN_FRACTION = 0.9;
 const HOME_RESERVE_FRACTION = 0.25;
 const HOME_MIN_RESERVE_GB = 64;
+// scan can list the TOR darkweb node, and the getServer* functions throw on darknet servers.
+const DARKNET_HOSTS = new Set(["darkweb"]);
 
 // Fixed game values, hardcoded because the analyze functions that return them cost 1 GB each.
 const HACK_SECURITY_PER_THREAD = 0.002;
@@ -139,7 +141,7 @@ function scanNetwork(ns) {
     const queue = ["home"];
     while (queue.length > 0) {
         const current = /** @type {string} */ (queue.shift());
-        const unvisited = ns.scan(current).filter(neighbor => !visited.has(neighbor));
+        const unvisited = ns.scan(current).filter(neighbor => !visited.has(neighbor) && !DARKNET_HOSTS.has(neighbor));
         for (const neighbor of unvisited) {
             visited.add(neighbor);
             queue.push(neighbor);
