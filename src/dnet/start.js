@@ -9,7 +9,10 @@ const STORM_SEED = "STORM_SEED.exe";
 const LOG_FILES = { cache: "dnet/loot.txt", loot: "dnet/loot.txt", stasis: "dnet/loot.txt", failed: "dnet/failed.txt" };
 const EMPTY_PORT = "NULL PORT DATA";
 /** @type {Record<string, number>} */
-const MONEY_SUFFIXES = { "": 1, k: 1e3, m: 1e6, b: 1e9, t: 1e12, q: 1e15 };
+const MONEY_SUFFIXES = { "": 1, k: 1e3, m: 1e6, b: 1e9, t: 1e12, q: 1e15, Q: 1e18, s: 1e21, S: 1e24, o: 1e27, n: 1e30 };
+const MONEY_AMOUNT = /\$(\d[\d,]*(?:\.\d+)?)([kmbtqQsSon]?)(?![a-zA-Z])/g;
+/** @type {import("/dnet/shared.js").ReportKind[]} failed and cracked reports quote passwords and hints, where "$" is not money */
+const MONEY_REPORT_KINDS = ["cache", "phish"];
 
 /** @param {NS} ns */
 export async function main(ns) {
@@ -37,7 +40,7 @@ export async function main(ns) {
             const report = entry;
             rememberHost(ns, knownHosts, report.host);
             counts[report.kind]++;
-            moneyMentioned += moneyIn(report.text);
+            if (MONEY_REPORT_KINDS.includes(report.kind)) moneyMentioned += moneyIn(report.text);
             const text = report.kind === "loot" ? claimReward(ns, report.host, report.text) : report.text;
             const line = `[${report.kind} #${counts[report.kind]}] ${report.host}: ${text}`;
             ns.print(line);
@@ -203,5 +206,5 @@ function launchCrawler(ns) {
  * @param {string} text
  */
 function moneyIn(text) {
-    return [...text.matchAll(/\$([\d.,]+)([kmbtq]?)/gi)].reduce((total, [, digits, suffix]) => total + Number(digits.replace(/,/g, "")) * MONEY_SUFFIXES[suffix.toLowerCase()], 0);
+    return [...text.matchAll(MONEY_AMOUNT)].reduce((total, [, digits, suffix]) => total + Number(digits.replace(/,/g, "")) * MONEY_SUFFIXES[suffix], 0);
 }
