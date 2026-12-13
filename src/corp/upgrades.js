@@ -1,12 +1,12 @@
-import { FUND_SHARE, GROWTH_UPGRADES, MAX_PURCHASES_PER_PASS, UNLOCK_PLAN, UPGRADE_LEVELS } from "/corp/config.js";
-import { fail, guarded, isGrowthRound, money, plannedDivisions, relay, roundArgument, valueForRound } from "/corp/lib.js";
-
-const WILSON = "Wilson Analytics";
+import { FUND_SHARE, GROWTH_UPGRADES, UNLOCK_PLAN, UPGRADE_LEVELS } from "/corp/config.js";
+import { buyLevels, funds } from "/corp/levels.js";
+import { isSavingForMainOffice } from "/corp/saving.js";
+import { fail, guarded, isGrowthRound, money, relay, roundArgument } from "/corp/lib.js";
 
 /**
- * One-shot task started by /corp/start.js: buys one-time unlocks first, then levelled upgrades and AdVert.
- * Before the growth round it buys up to the fixed caps in config.js; after that it buys whatever costs less than
- * a set share of current funds, Wilson Analytics first.
+ * One-shot task started by /corp/start.js: buys one-time unlocks first, then levelled upgrades. Before the
+ * growth round it buys up to the fixed caps in config.js; after that it buys whatever costs less than a set
+ * share of current funds. Wilson Analytics and AdVert are bought by marketing.js.
  * args: [round]
  * @param {NS} ns
  */
@@ -16,16 +16,13 @@ export async function main(ns) {
     if (round === null) return;
     if (!buyUnlocks(ns, round)) return;
 
-    if (isGrowthRound(round)) {
-        buyLevels(ns, WILSON, Infinity, FUND_SHARE.wilson);
-        buyAdverts(ns, round);
-        buyGrowthUpgrades(ns);
+    if (!isGrowthRound(round)) {
+        buyCappedUpgrades(ns, round);
 
         return;
     }
 
-    buyCappedUpgrades(ns, round);
-    buyAdverts(ns, round);
+    if (!isSavingForMainOffice(ns, round)) buyGrowthUpgrades(ns);
 }
 
 /**
@@ -72,75 +69,4 @@ function buyGrowthUpgrades(ns) {
     for (const upgradeName of GROWTH_UPGRADES) {
         buyLevels(ns, upgradeName, Infinity, FUND_SHARE.upgrade);
     }
-}
-
-/**
- * Levels an upgrade while it is below maxLevel and the next level costs at most fundShare of current funds.
- * @param {NS} ns
- * @param {CorpUpgradeName} upgradeName
- * @param {number} maxLevel
- * @param {number} fundShare
- */
-function buyLevels(ns, upgradeName, maxLevel, fundShare) {
-    let bought = 0;
-    while (bought < MAX_PURCHASES_PER_PASS && ns.corporation.getUpgradeLevel(upgradeName) < maxLevel) {
-        const cost = ns.corporation.getUpgradeLevelCost(upgradeName);
-        if (cost > funds(ns) * fundShare) break;
-        if (!guarded(ns, `levelUpgrade ${upgradeName}`, () => ns.corporation.levelUpgrade(upgradeName))) break;
-
-        bought++;
-    }
-
-    if (bought > 0) relay(ns, `${upgradeName} +${bought}, now level ${ns.corporation.getUpgradeLevel(upgradeName)}`);
-}
-
-/**
- * Hires AdVert up to the round's count; product divisions keep hiring in the growth round while it is cheap
- * enough.
- * @param {NS} ns
- * @param {number} round
- */
-function buyAdverts(ns, round) {
-    const owned = ns.corporation.getCorporation().divisions;
-
-    for (const plan of plannedDivisions(round)) {
-        if (!owned.includes(plan.name)) continue;
-
-        const keepGrowing = isGrowthRound(round) && plan.role === "product";
-        const target = keepGrowing ? Infinity : valueForRound(plan.adverts, round);
-        const fundShare = keepGrowing ? FUND_SHARE.advert : 1;
-        buyAdvertsFor(ns, plan.name, target, fundShare);
-    }
-}
-
-/**
- * @param {NS} ns
- * @param {string} divisionName
- * @param {number} target
- * @param {number} fundShare
- */
-function buyAdvertsFor(ns, divisionName, target, fundShare) {
-    let bought = 0;
-    while (bought < MAX_PURCHASES_PER_PASS && ns.corporation.getHireAdVertCount(divisionName) < target) {
-        const before = ns.corporation.getHireAdVertCount(divisionName);
-        if (ns.corporation.getHireAdVertCost(divisionName) > funds(ns) * fundShare) break;
-        if (!guarded(ns, `hireAdVert ${divisionName}`, () => ns.corporation.hireAdVert(divisionName))) break;
-
-        if (ns.corporation.getHireAdVertCount(divisionName) === before) {
-            fail(ns, `hireAdVert ${divisionName} did nothing`);
-            break;
-        }
-
-        bought++;
-    }
-
-    if (bought > 0) relay(ns, `${divisionName} AdVert +${bought}, now ${ns.corporation.getHireAdVertCount(divisionName)}`);
-}
-
-/**
- * @param {NS} ns
- * @returns {number}
- */
-function funds(ns) {
-    return ns.corporation.getCorporation().funds;
 }

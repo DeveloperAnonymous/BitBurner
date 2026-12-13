@@ -2,18 +2,34 @@ import { reportFailure } from "/lib/report.js";
 import { DEFAULT_CORP_NAME, LAST_OFFER_ROUND, OFFER_HISTORY_FILE, STATUS_PORT } from "/corp/config.js";
 
 const CREATE_TASK = "/corp/create.js";
-/** One pass per corporation cycle, in this order; each is a one-shot script so only one heavy script is loaded. */
+/**
+ * One pass per corporation cycle, in this order; each is a one-shot script so only one heavy script is loaded.
+ * Morale goes first: the buying tasks after it spend every dollar the cycle earned. Marketing and offices come
+ * before the other purchases: AdVerts are cheap and pay back fastest, and the product main office needs first
+ * claim on an investment round's money.
+ */
 const CYCLE_TASKS = [
+    "/corp/morale.js",
     "/corp/divisions.js",
-    "/corp/upgrades.js",
+    "/corp/develop.js",
+    "/corp/marketing.js",
     "/corp/staff.js",
     "/corp/warehouse.js",
+    "/corp/upgrades.js",
+    "/corp/inputs.js",
     "/corp/supply.js",
     "/corp/exports.js",
-    "/corp/morale.js",
+    "/corp/ration.js",
     "/corp/research.js",
     "/corp/products.js",
 ];
+/**
+ * The game's numbers end near 1.8e308; past that, funds and revenue turn into Infinity and their difference into
+ * NaN, which would reach the player's money through dividends. From this much revenue per second on, only the
+ * tasks that buy nothing new keep running, so the corporation stops growing well short of the limit.
+ */
+const REVENUE_HOLD = 1e290;
+const HOLDING_TASKS = ["/corp/morale.js"];
 /** Runs last, and only after a pass where every cycle task started, so a half-run pass never drives an offer. */
 const INVEST_TASK = "/corp/invest.js";
 /** Started only once every investment round is taken, so the IPO can never come early. */
@@ -29,7 +45,7 @@ const USAGE = `run /corp/start.js [--name ${DEFAULT_CORP_NAME}] [--seed]`;
 /**
  * Corporation automation until killed: creates the corporation if needed, then once per corporation cycle runs
  * the task scripts in /corp/ one after another and prints their reports here. Keep every /corp/ file on home.
- * Home needs free RAM for this script plus the largest task (about 155 GB).
+ * Home needs free RAM for this script plus the largest task (about 185 GB).
  * The corporation is created with $150b of your own money; --seed uses seed money instead, which only works in
  * BitNode 3 and gives the government 500m shares that can never be bought back. After investment round 4 is
  * accepted it goes public and pays dividends (see public.js).
@@ -58,8 +74,13 @@ export async function main(ns) {
 
         await waitForCycleStart(ns);
         const round = ns.corporation.getInvestmentOffer().round;
+        if (ns.corporation.getCorporation().revenue >= REVENUE_HOLD) {
+            ns.print("holding: revenue is close to the game's number limit, so nothing new is bought");
+            await runCycleTasks(ns, round, HOLDING_TASKS);
+            continue;
+        }
 
-        if (await runCycleTasks(ns, round)) await runTask(ns, INVEST_TASK, [round]);
+        if (await runCycleTasks(ns, round, CYCLE_TASKS)) await runTask(ns, INVEST_TASK, [round]);
         if (round > LAST_OFFER_ROUND) await runTask(ns, PUBLIC_TASK, [round]);
     }
 }
@@ -67,12 +88,13 @@ export async function main(ns) {
 /**
  * @param {NS} ns
  * @param {number} round
+ * @param {string[]} tasks
  * @returns {Promise<boolean>} whether every task started
  */
-async function runCycleTasks(ns, round) {
+async function runCycleTasks(ns, round, tasks) {
     let allStarted = true;
 
-    for (const task of CYCLE_TASKS) {
+    for (const task of tasks) {
         allStarted = await runTask(ns, task, [round]) && allStarted;
     }
 

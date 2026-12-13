@@ -4,10 +4,12 @@ import { fail, plannedDivisions, roundArgument } from "/corp/lib.js";
 /** A party adds costPerEmployee * MORALE_PER_DOLLAR morale, then multiplies morale by 1 + costPerEmployee * PARTY_MULT_PER_DOLLAR. */
 const MORALE_PER_DOLLAR = 1e-6;
 const PARTY_MULT_PER_DOLLAR = 1e-7;
+/** The docs call this much per employee enough; a low-morale office catches up over a few cycles. */
+const MAX_PARTY_COST_PER_EMPLOYEE = 500e3;
 
 /**
  * One-shot task started by /corp/start.js: buys tea when energy and throws a party when morale is below max,
- * spending just enough on the party to reach max morale.
+ * spending just enough on the party to reach max morale, up to MAX_PARTY_COST_PER_EMPLOYEE.
  * args: [round]
  * @param {NS} ns
  */
@@ -42,7 +44,7 @@ function refreshOffice(ns, divisionName, city) {
 
     if (office.avgMorale >= office.maxMorale - MORALE_MARGIN) return;
 
-    const costPerEmployee = partyCostToReach(office.avgMorale, office.maxMorale);
+    const costPerEmployee = Math.min(partyCostToReach(office.avgMorale, office.maxMorale), MAX_PARTY_COST_PER_EMPLOYEE);
     if (ns.corporation.throwParty(divisionName, city, costPerEmployee) === 0) {
         fail(ns, `throwParty ${divisionName} ${city} at $${Math.round(costPerEmployee)} each failed (low funds or party pending)`);
     }
