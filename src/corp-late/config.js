@@ -11,30 +11,26 @@ export const LAST_OFFER_ROUND = 4;
 /**
  * Once every offer is taken more product divisions open. Office and upgrade prices grow geometrically, so each
  * reaches nearly the first one's size for a small part of the income, and its products sell on their own
- * demand. A late division trails in research points but its AdVerts are all bought at the Wilson Analytics
- * level reached by then, which gives it far more awareness per AdVert.
+ * demand. They are restaurants: once popularity reaches the game's number limit, sales grow with
+ * (awareness * popularity) ^ advertisingFactor, which is 0.25 for Restaurant against 0.2 for Tobacco.
  */
 const EXTRA_PRODUCT_ROUND = LAST_OFFER_ROUND + 1;
 const EXTRA_PRODUCT_DIVISION_COUNT = 14;
-const EXTRA_PRODUCT_DIVISIONS = Array.from({ length: EXTRA_PRODUCT_DIVISION_COUNT }, (_, index) => `Tobacco${index + 2}`);
+const EXTRA_PRODUCT_DIVISIONS = Array.from({ length: EXTRA_PRODUCT_DIVISION_COUNT }, (_, index) => `Diner${index + 1}`);
 /**
- * The game allows 20 divisions. A product division left short of Plants buys quality-1 Plants on the market and
- * earns next to nothing, so ration.js hands each an equal share, and revenue grows with the square root of that
- * share. One Agriculture division's warehouses hold about 190 million Plants a second, and a product division
- * with four products on sale can use about 50 million; four suppliers for fourteen buyers is the split that
- * roughly maximises buyers * sqrt(Plants per buyer) within the 20 divisions; Chem takes the last one, which
- * leaves fifteen buyers.
+ * The game allows 20 divisions. A product division left short of its high-quality input buys quality-1 material on
+ * the market and earns next to nothing, so ration.js hands each an equal share. Four Agriculture divisions feed
+ * the restaurants their Food; Chem takes the last division.
  */
-const EXTRA_PLANT_SUPPLIERS = ["Agri2", "Agri3", "Agri4"];
-const PLANT_SUPPLIERS = ["Agri", ...EXTRA_PLANT_SUPPLIERS];
-const PLANT_BUYERS = ["Tobacco", ...EXTRA_PRODUCT_DIVISIONS];
+const EXTRA_FOOD_SUPPLIERS = ["Agri2", "Agri3", "Agri4"];
+const FOOD_SUPPLIERS = ["Agri", ...EXTRA_FOOD_SUPPLIERS];
 
 /**
  * @param {number} supplierIndex
- * @returns {string[]} the product divisions this supplier feeds, dealt out in turn
+ * @returns {string[]} the restaurants this supplier feeds, dealt out in turn
  */
 function buyersOf(supplierIndex) {
-    return PLANT_BUYERS.filter((_, index) => index % PLANT_SUPPLIERS.length === supplierIndex);
+    return EXTRA_PRODUCT_DIVISIONS.filter((_, index) => index % FOOD_SUPPLIERS.length === supplierIndex);
 }
 
 /**
@@ -65,7 +61,7 @@ export const DIVISION_PLANS = [
         warehouseLevel: { 2: 2 },
         adverts: { 2: 0 },
     },
-    ...EXTRA_PLANT_SUPPLIERS.map(name => lateSupplyDivision(name, "Agriculture")),
+    ...EXTRA_FOOD_SUPPLIERS.map(name => lateSupplyDivision(name, "Agriculture")),
     {
         name: "Tobacco",
         industry: "Tobacco",
@@ -104,7 +100,7 @@ function lateSupplyDivision(name, industry) {
 function extraProductDivision(name) {
     return {
         name,
-        industry: "Tobacco",
+        industry: "Restaurant",
         role: "product",
         firstRound: EXTRA_PRODUCT_ROUND,
         officeSize: { [EXTRA_PRODUCT_ROUND]: 9 },
@@ -153,7 +149,12 @@ export const GROWTH_UPGRADES = [
  * the most.
  */
 export const FUND_SHARE = {
-    wilson: 0.5,
+    /**
+     * A higher Wilson Analytics level makes each AdVert stronger, so popularity reaches the game's number limit
+     * after fewer AdVerts, while awareness still trails it far behind. Sales at the limit grow with
+     * popularity / awareness, so the late game buys none.
+     */
+    wilson: 0,
     advert: 0.2,
     upgrade: 0.1,
     materialWarehouse: 0.1,
@@ -244,22 +245,22 @@ export const EXPORT_AMOUNT = "(IPROD+IINV/10)*(-1)";
 
 /**
  * Export routes per city, in priority order (routes are served first come, first served). They close the quality
- * loop: a product's effective rating is sqrt(rating) * the quality of its Plants, and a material's quality is
+ * loop: a product's effective rating is sqrt(rating) * the quality of its input, and a material's quality is
  * sqrt(its cap) * the mean quality of its inputs, where anything bought on the market has quality 1. Chem feeds
- * the Agriculture divisions and the first of them feeds Chem. Water stays a market purchase: Chemicals alone
- * lift the mean far above what the cap needs, and imported Water would wait a full cycle in the warehouse,
- * taking a fifth of the space that limits Plants output. A route without an amount sends what the importer
- * needs (EXPORT_AMOUNT). Chem splits its output evenly: a little high-quality Chemicals is enough for each
- * Agriculture division, and first come, first served would leave the later ones none.
+ * the Agriculture divisions, Agri's Plants feed Chem and Tobacco, and every Agriculture division's Food feeds
+ * its restaurants. Water stays a market purchase. A route without an amount sends what the importer needs
+ * (EXPORT_AMOUNT). Chem splits its output evenly: first come, first served would leave the later Agriculture
+ * divisions none.
  * @type {{ material: CorpMaterialName, from: string, to: string[], amount?: string }[]}
  */
 export const EXPORT_ROUTES = [
-    ...PLANT_SUPPLIERS.map((supplier, index) => ({
-        material: /** @type {CorpMaterialName} */ ("Plants"),
+    { material: /** @type {CorpMaterialName} */ ("Plants"), from: "Agri", to: ["Chem", "Tobacco"] },
+    ...FOOD_SUPPLIERS.map((supplier, index) => ({
+        material: /** @type {CorpMaterialName} */ ("Food"),
         from: supplier,
-        to: supplier === "Agri" ? ["Chem", ...buyersOf(index)] : buyersOf(index),
+        to: buyersOf(index),
     })),
-    { material: /** @type {CorpMaterialName} */ ("Chemicals"), from: "Chem", to: PLANT_SUPPLIERS, amount: `EPROD/${PLANT_SUPPLIERS.length}` },
+    { material: /** @type {CorpMaterialName} */ ("Chemicals"), from: "Chem", to: FOOD_SUPPLIERS, amount: `EPROD/${FOOD_SUPPLIERS.length}` },
 ];
 
 /** Share of its RP a product division may spend on one research group besides the laboratory. */

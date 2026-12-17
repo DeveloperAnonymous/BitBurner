@@ -73,7 +73,7 @@ export const GROWTH_UPGRADES = [
 
 /** Share of current funds one purchase may cost, from GROWTH_ROUND on. */
 export const FUND_SHARE = {
-    wilson: 0.05,
+    wilson: 0.01,
     advert: 0.1,
     upgrade: 0.02,
     warehouse: 0.02,
