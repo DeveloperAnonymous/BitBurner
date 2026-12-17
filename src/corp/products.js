@@ -1,19 +1,14 @@
-import { MAIN_PRODUCT_CITY, SELL_AMOUNT, SELL_PRICE } from "/corp/config.js";
-import { advertFactor, markupShift } from "/corp/demand.js";
-import { fail, guarded, plannedDivisions, relay, roundArgument } from "/corp/lib.js";
-import { markupOf, nextProductMarkup, priceWithMarkup } from "/corp/pricing.js";
+import { FUND_SHARE, MAIN_PRODUCT_CITY, SELL_AMOUNT, SELL_PRICE } from "/corp/config.js";
+import { guarded, money, plannedDivisions, relay, roundArgument } from "/corp/lib.js";
 
 const MARKET_TA2 = "Market-TA.II";
-const STARTING_MARKUP_SHARE = 0.01;
-const RATING_PRICE_POWER = 1.5;
-const ADVERT_FACTOR_FILE = "corp/advert-factors.txt";
-
-/** @typedef {{ siblings: string[], demandShift: number }} Market siblings are the divisions of the same industry, this one included */
 const FINISHED_PROGRESS = 100;
+const VERSION_SEPARATOR = "-v";
 
 /**
- * One-shot task started by /corp/start.js, for product divisions: sells finished products in every city, priced
- * by /corp/pricing.js, or by Market-TA.II once researched. New products are started by develop.js.
+ * One-shot task started by /corp/start.js, for product divisions: sells finished products in every city (with
+ * Market-TA.II pricing once researched) and keeps one product in development in the main city, discontinuing
+ * the lowest-rated finished product when all product slots are full.
  * args: [round]
  * @param {NS} ns
  */
@@ -24,45 +19,19 @@ export async function main(ns) {
 
     const owned = ns.corporation.getCorporation().divisions;
     const productDivisions = plannedDivisions(round).filter(plan => plan.role === "product" && owned.includes(plan.name));
-    const factorsBefore = readAdvertFactors(ns);
-    /** @type {Record<string, number>} */
-    const factorsNow = {};
 
     for (const plan of productDivisions) {
-        const division = ns.corporation.getDivision(plan.name);
-        factorsNow[plan.name] = advertFactor(division, ns.corporation.getIndustryData(plan.industry).advertisingFactor ?? 0);
-        if (!division.cities.includes(MAIN_PRODUCT_CITY)) continue;
+        if (!ns.corporation.getDivision(plan.name).cities.includes(MAIN_PRODUCT_CITY)) continue;
 
-        const siblings = productDivisions.filter(other => other.industry === plan.industry).map(other => other.name);
-        manageProducts(ns, plan.name, { siblings, demandShift: markupShift(factorsBefore[plan.name], factorsNow[plan.name]) });
-    }
-
-    ns.write(ADVERT_FACTOR_FILE, JSON.stringify(factorsNow), "w");
-}
-
-/**
- * @param {NS} ns
- * @returns {Record<string, number>} each division's advertFactor when its prices were last set
- */
-function readAdvertFactors(ns) {
-    const text = ns.read(ADVERT_FACTOR_FILE);
-    if (text === "") return {};
-
-    try {
-        return JSON.parse(text);
-    } catch (error) {
-        fail(ns, `could not parse ${ADVERT_FACTOR_FILE}, prices will not follow this pass's advertising: ${String(error)}`);
-
-        return {};
+        manageProducts(ns, plan.name);
     }
 }
 
 /**
  * @param {NS} ns
  * @param {string} divisionName
- * @param {Market} market
  */
-function manageProducts(ns, divisionName, { siblings, demandShift }) {
+function manageProducts(ns, divisionName) {
     const division = ns.corporation.getDivision(divisionName);
     const products = division.products.map(name => ns.corporation.getProduct(divisionName, MAIN_PRODUCT_CITY, name));
     const finished = products.filter(product => product.developmentProgress >= FINISHED_PROGRESS);
@@ -75,11 +44,13 @@ function manageProducts(ns, divisionName, { siblings, demandShift }) {
             continue;
         }
 
-        for (const city of division.cities) {
-            const launchMarkup = startingMarkup(ns, siblings, city, product.rating);
-            priceProduct(ns, divisionName, city, product.name, { launchMarkup, demandShift });
-        }
+        for (const city of division.cities) priceByFeedback(ns, divisionName, city, product.name);
     }
+
+    if (finished.length < products.length) return;
+    if (products.length >= division.maxProducts && !discontinueWorst(ns, divisionName, finished)) return;
+
+    startNextProduct(ns, divisionName, division.products);
 }
 
 /**
@@ -106,50 +77,91 @@ function sellProductEverywhere(ns, divisionName, product) {
 }
 
 /**
- * Without Market-TA.II: sells everything in this city at the price from /corp/pricing.js. A product's markup
- * limit is hidden and small next to its production cost, so the floor is just above cost; the price climbs while
- * the city sells out and drops below cost only to clear stock nobody buys.
+ * @param {NS} ns
+ * @param {string} divisionName
+ * @param {Product[]} finished
+ * @returns {boolean} whether a product slot was freed
+ */
+function discontinueWorst(ns, divisionName, finished) {
+    if (finished.length === 0) return false;
+
+    const worst = finished.reduce((low, product) => product.rating < low.rating ? product : low);
+    const label = `discontinueProduct ${divisionName} ${worst.name}`;
+    if (!guarded(ns, label, () => ns.corporation.discontinueProduct(divisionName, worst.name))) return false;
+
+    relay(ns, `${divisionName} discontinued ${worst.name} (rating ${worst.rating.toFixed(1)})`);
+
+    return true;
+}
+
+/**
+ * Starts the next version in the main city, investing a small share of funds in design and marketing.
+ * @param {NS} ns
+ * @param {string} divisionName
+ * @param {string[]} productNames
+ */
+function startNextProduct(ns, divisionName, productNames) {
+    const funds = ns.corporation.getCorporation().funds;
+    if (funds <= 0) return;
+
+    const name = nextProductName(divisionName, productNames);
+    const design = funds * FUND_SHARE.productDesign;
+    const marketing = funds * FUND_SHARE.productMarketing;
+    const label = `makeProduct ${divisionName} ${name}`;
+    if (!guarded(ns, label, () => ns.corporation.makeProduct(divisionName, MAIN_PRODUCT_CITY, name, design, marketing))) return;
+
+    relay(ns, `${divisionName} started ${name} with ${money(ns, design + marketing)}`);
+}
+
+/**
+ * @param {string} divisionName
+ * @param {string[]} productNames
+ * @returns {string} one version above the highest current version
+ */
+function nextProductName(divisionName, productNames) {
+    const prefix = `${divisionName}${VERSION_SEPARATOR}`;
+    const versions = productNames
+        .filter(name => name.startsWith(prefix))
+        .map(name => Number(name.slice(prefix.length)))
+        .filter(Number.isInteger);
+
+    return `${prefix}${Math.max(0, ...versions) + 1}`;
+}
+
+const PRICE_PREFIX = "MP+";
+const CYCLE_SECONDS = 10;
+const SOLD_OUT_RAISE = 2;
+const SOLD_OUT_STOCK_SHARE = 0.01;
+const UNSOLD_CUT = 2;
+
+/**
+ * Without Market-TA.II: sells all stock in this city at a markup over production cost found from last cycle's
+ * sales. It takes Tobacco about 75k RP to get Market-TA.II, and until then a product sold at cost earns nothing.
  * @param {NS} ns
  * @param {string} divisionName
  * @param {CityName} city
  * @param {string} productName
- * @param {{ launchMarkup: number, demandShift: number }} guide launchMarkup is where a product not on sale yet
- *   starts; demandShift moves a markup above cost by what advertising did to demand since it was set
  */
-function priceProduct(ns, divisionName, city, productName, { launchMarkup, demandShift }) {
+function priceByFeedback(ns, divisionName, city, productName) {
     const product = ns.corporation.getProduct(divisionName, city, productName);
-    const onSale = product.desiredSellAmount === SELL_AMOUNT;
-    const cycle = {
-        markup: markupOf(product.desiredSellPrice, product.productionCost),
-        sold: product.actualSellAmount,
-        stored: product.stored,
-        produced: product.productionAmount,
-        floor: product.productionCost * STARTING_MARKUP_SHARE,
-    };
-    const fromSales = onSale ? nextProductMarkup(cycle, product.productionCost) : Math.max(launchMarkup, cycle.floor);
-    const markup = fromSales > 0 ? fromSales * demandShift : fromSales;
-    const label = `sellProduct ${divisionName} ${city} ${productName}`;
-    const selling = guarded(ns, label, () => ns.corporation.sellProduct(divisionName, city, productName, SELL_AMOUNT, priceWithMarkup(markup), false));
-    if (selling && !onSale) relay(ns, `${divisionName} ${city} selling ${productName} (rating ${product.rating.toFixed(1)})`);
+    const price = `${PRICE_PREFIX}${nextMarkup(product)}`;
+    guarded(ns, `sellProduct ${divisionName} ${city} ${productName}`, () => ns.corporation.sellProduct(divisionName, city, productName, SELL_AMOUNT, price, false));
 }
 
 /**
- * Markup for a product not on sale yet, taken from the products already selling in this city in every division
- * of the same industry: the best markup per rating ^ RATING_PRICE_POWER, scaled to the new rating. Observed
- * prices grow about with the square of the rating; the lower power keeps the start below what the product can
- * fetch, so it sells out and only has to climb.
- * @param {NS} ns
- * @param {string[]} siblings divisions of the same industry, this one included
- * @param {CityName} city
- * @param {number} rating
- * @returns {number} 0 when nothing comparable is on sale
+ * Above the hidden markup limit sales fall with the square of the markup, so the markup that would have sold
+ * everything on offer is markup * sqrt(sold / offered). A city that sold out gets a higher markup to find the limit.
+ * @param {Product} product
+ * @returns {number} markup over production cost for the coming cycle
  */
-function startingMarkup(ns, siblings, city, rating) {
-    const markupPerRating = siblings
-        .filter(name => ns.corporation.getDivision(name).cities.includes(city))
-        .flatMap(name => ns.corporation.getDivision(name).products.map(product => ns.corporation.getProduct(name, city, product)))
-        .filter(product => product.developmentProgress >= FINISHED_PROGRESS && product.desiredSellAmount === SELL_AMOUNT && product.rating > 0)
-        .map(product => markupOf(product.desiredSellPrice, product.productionCost) / product.rating ** RATING_PRICE_POWER);
+function nextMarkup(product) {
+    const price = String(product.desiredSellPrice);
+    const current = price.startsWith(PRICE_PREFIX) ? Number(price.slice(PRICE_PREFIX.length)) : 0;
+    if (!(current > 0)) return product.productionCost;
+    if (product.actualSellAmount <= 0) return product.stored > 0 ? current / UNSOLD_CUT : current;
+    if (product.stored <= product.actualSellAmount * CYCLE_SECONDS * SOLD_OUT_STOCK_SHARE) return current * SOLD_OUT_RAISE;
 
-    return Math.max(0, ...markupPerRating) * rating ** RATING_PRICE_POWER;
+    const offered = product.stored / CYCLE_SECONDS + product.productionAmount;
+
+    return current * Math.sqrt(product.actualSellAmount / offered);
 }

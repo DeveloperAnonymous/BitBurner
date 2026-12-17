@@ -1,4 +1,4 @@
-import { guarded, plannedDivisions, roundArgument } from "/corp/lib.js";
+import { guarded, plannedDivisions, roundArgument } from "/corp-late/lib.js";
 
 const SMART_SUPPLY = "Smart Supply";
 const SMART_FACTORIES = "Smart Factories";

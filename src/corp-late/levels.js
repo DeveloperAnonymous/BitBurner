@@ -1,5 +1,5 @@
-import { MAX_PURCHASES_PER_PASS } from "/corp/config.js";
-import { guarded, relay } from "/corp/lib.js";
+import { MAX_PURCHASES_PER_PASS } from "/corp-late/config.js";
+import { guarded, relay } from "/corp-late/lib.js";
 
 /**
  * Levels an upgrade while it is below maxLevel and the next level costs at most fundShare of current funds.

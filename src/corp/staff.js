@@ -1,6 +1,5 @@
-import { FIRST_ROUND_RP, FUND_SHARE, JOB_LAYOUTS, LAST_OFFER_ROUND, MAIN_PRODUCT_CITY, MAX_PURCHASES_PER_PASS, OFFICE_GROWTH_STEP } from "/corp/config.js";
-import { isSavingForMainOffice } from "/corp/saving.js";
-import { fail, guarded, isGrowthRound, money, plannedDivisions, productRevenueShare, relay, roundArgument, valueForRound } from "/corp/lib.js";
+import { FIRST_ROUND_RP, FUND_SHARE, JOB_LAYOUTS, MAIN_PRODUCT_CITY, OFFICE_GROWTH_STEP } from "/corp/config.js";
+import { fail, guarded, isGrowthRound, money, plannedDivisions, relay, roundArgument, valueForRound } from "/corp/lib.js";
 
 const UNASSIGNED = "Unassigned";
 
@@ -48,43 +47,13 @@ export async function main(ns) {
  */
 function growOffice(ns, plan, city, round) {
     const size = ns.corporation.getOffice(plan.name, city).size;
-    const minimumSize = valueForRound(minimumSizes(plan, city), round);
+    const minimumSize = valueForRound(plan.officeSize, round);
     if (size < minimumSize) return upgradeOffice(ns, plan.name, city, minimumSize - size, 1);
     if (!isGrowthRound(round)) return "";
-    if (city !== MAIN_PRODUCT_CITY && isSavingForMainOffice(ns, round)) return "";
 
-    return growWhileCheap(ns, plan, city);
-}
+    const growth = growthFor(ns, plan, city, size);
 
-/**
- * @param {DivisionPlan} plan
- * @param {CityName} city
- * @returns {import("/corp/config.js").RoundTable}
- */
-function minimumSizes(plan, city) {
-    return city === MAIN_PRODUCT_CITY && plan.mainOfficeSize ? plan.mainOfficeSize : plan.officeSize;
-}
-
-/**
- * Takes growth steps until the next one costs more than its share of funds, so an investment round's money
- * reaches the offices in the pass it arrives.
- * @param {NS} ns
- * @param {DivisionPlan} plan
- * @param {CityName} city
- * @returns {string} the last step taken, or "" for none
- */
-function growWhileCheap(ns, plan, city) {
-    let lastStep = "";
-
-    for (let steps = 0; steps < MAX_PURCHASES_PER_PASS; steps++) {
-        const growth = growthFor(ns, plan, city, ns.corporation.getOffice(plan.name, city).size);
-        const step = growth ? upgradeOffice(ns, plan.name, city, growth.step, growth.fundShare) : "";
-        if (step === "") break;
-
-        lastStep = step;
-    }
-
-    return lastStep;
+    return growth ? upgradeOffice(ns, plan.name, city, growth.step, growth.fundShare) : "";
 }
 
 /**
@@ -96,12 +65,7 @@ function growWhileCheap(ns, plan, city) {
  * @returns {{ step: number, fundShare: number } | null}
  */
 function growthFor(ns, plan, city, size) {
-    if (plan.role === "material") {
-        const fundShare = Math.max(FUND_SHARE.materialOffice, FUND_SHARE.supplyOffice * productRevenueShare(ns));
-
-        return { step: OFFICE_GROWTH_STEP.material, fundShare };
-    }
-
+    if (plan.role === "material") return { step: OFFICE_GROWTH_STEP.material, fundShare: FUND_SHARE.materialOffice };
     if (city === MAIN_PRODUCT_CITY) return { step: OFFICE_GROWTH_STEP.main, fundShare: FUND_SHARE.mainOffice };
     if (!ns.corporation.getDivision(plan.name).cities.includes(MAIN_PRODUCT_CITY)) return null;
 
@@ -167,9 +131,7 @@ function hireToSize(ns, divisionName, city) {
  * @returns {JobWeights}
  */
 function layoutFor(ns, plan, city, round) {
-    if (plan.role === "product" && city === MAIN_PRODUCT_CITY) return JOB_LAYOUTS.productMain;
-    if (plan.role === "product") return round > LAST_OFFER_ROUND ? JOB_LAYOUTS.rationedSupport : JOB_LAYOUTS.productSupport;
-    if (round > LAST_OFFER_ROUND) return JOB_LAYOUTS.qualitySupply;
+    if (plan.role === "product") return city === MAIN_PRODUCT_CITY ? JOB_LAYOUTS.balanced : JOB_LAYOUTS.productSupport;
     if (isGrowthRound(round)) return JOB_LAYOUTS.engineerHeavy;
     if (round > 1) return JOB_LAYOUTS.materialWithResearch;
 

@@ -97,18 +97,3 @@ export function valueForRound(table, round) {
 export function money(ns, amount) {
     return `$${ns.format.number(amount)}`;
 }
-
-/**
- * @param {NS} ns
- * @returns {number} share of last cycle's revenue that came from product divisions, 0 while nothing sells
- */
-export function productRevenueShare(ns) {
-    const owned = ns.corporation.getCorporation().divisions;
-    const revenues = DIVISION_PLANS
-        .filter(plan => owned.includes(plan.name))
-        .map(plan => ({ role: plan.role, revenue: ns.corporation.getDivision(plan.name).lastCycleRevenue }));
-    const total = revenues.reduce((sum, entry) => sum + entry.revenue, 0);
-    if (total <= 0) return 0;
-
-    return revenues.filter(entry => entry.role === "product").reduce((sum, entry) => sum + entry.revenue, 0) / total;
-}

@@ -1,5 +1,5 @@
-import { FUND_SHARE, MAIN_PRODUCT_CITY } from "/corp/config.js";
-import { guarded, money, plannedDivisions, relay, roundArgument } from "/corp/lib.js";
+import { FUND_SHARE, MAIN_PRODUCT_CITY } from "/corp-late/config.js";
+import { guarded, money, plannedDivisions, relay, roundArgument } from "/corp-late/lib.js";
 
 const FINISHED_PROGRESS = 100;
 const VERSION_SEPARATOR = "-v";

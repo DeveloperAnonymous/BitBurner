@@ -1,7 +1,7 @@
-import { FUND_SHARE, MAX_PURCHASES_PER_PASS } from "/corp/config.js";
-import { canAdvertiseMore } from "/corp/demand.js";
-import { buyLevels, funds } from "/corp/levels.js";
-import { fail, guarded, isGrowthRound, plannedDivisions, productRevenueShare, relay, roundArgument, valueForRound } from "/corp/lib.js";
+import { FUND_SHARE, MAX_PURCHASES_PER_PASS } from "/corp-late/config.js";
+import { canAdvertiseMore } from "/corp-late/demand.js";
+import { buyLevels, funds } from "/corp-late/levels.js";
+import { fail, guarded, isGrowthRound, plannedDivisions, productRevenueShare, relay, roundArgument, valueForRound } from "/corp-late/lib.js";
 
 const WILSON = "Wilson Analytics";
 

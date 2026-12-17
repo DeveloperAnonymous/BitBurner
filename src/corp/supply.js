@@ -1,15 +1,13 @@
-import { SELL_AMOUNT } from "/corp/config.js";
+import { SELL_AMOUNT, SELL_PRICE } from "/corp/config.js";
 import { guarded, plannedDivisions, relay, roundArgument } from "/corp/lib.js";
-import { markupOf, nextMaterialMarkup, priceWithMarkup } from "/corp/pricing.js";
 
 const SMART_SUPPLY = "Smart Supply";
 /** The docs advise "leftovers": use stored input materials before buying more. */
 const SMART_SUPPLY_OPTION = "leftovers";
 
 /**
- * One-shot task started by /corp/start.js: turns Smart Supply on for every warehouse once it is unlocked (until
- * then inputs.js orders the inputs), and sells every produced material at the price from /corp/pricing.js.
- * Product sales are handled by products.js.
+ * One-shot task started by /corp/start.js: turns Smart Supply on for every warehouse once it is unlocked, and
+ * sells every produced material at market price. Product sales are handled by products.js.
  * args: [round]
  * @param {NS} ns
  */
@@ -52,7 +50,6 @@ function enableSmartSupply(ns, divisionName, city, inputs) {
     for (const input of inputs) {
         const optionLabel = `setSmartSupplyOption ${divisionName} ${city} ${input}`;
         guarded(ns, optionLabel, () => ns.corporation.setSmartSupplyOption(divisionName, city, input, SMART_SUPPLY_OPTION));
-        guarded(ns, `buyMaterial ${divisionName} ${city} ${input} 0`, () => ns.corporation.buyMaterial(divisionName, city, input, 0));
     }
 
     relay(ns, `${divisionName} ${city} Smart Supply on (${SMART_SUPPLY_OPTION})`);
@@ -67,32 +64,11 @@ function enableSmartSupply(ns, divisionName, city, inputs) {
 function sellOutputs(ns, divisionName, city, outputs) {
     for (const output of outputs) {
         const material = ns.corporation.getMaterial(divisionName, city, output);
-        const price = priceWithMarkup(materialMarkup(ns, material));
-        if (material.desiredSellAmount === SELL_AMOUNT && material.desiredSellPrice === price) continue;
+        if (material.desiredSellAmount === SELL_AMOUNT && material.desiredSellPrice === SELL_PRICE) continue;
 
         const label = `sellMaterial ${divisionName} ${city} ${output}`;
-        const selling = guarded(ns, label, () => ns.corporation.sellMaterial(divisionName, city, output, SELL_AMOUNT, price));
-        if (selling && material.desiredSellAmount !== SELL_AMOUNT) relay(ns, `${divisionName} ${city} selling ${output}`);
+        if (guarded(ns, label, () => ns.corporation.sellMaterial(divisionName, city, output, SELL_AMOUNT, SELL_PRICE))) {
+            relay(ns, `${divisionName} ${city} selling ${output} at ${SELL_AMOUNT}/${SELL_PRICE}`);
+        }
     }
-}
-
-/**
- * Markup over market price for a material, from last cycle's sales of what was not exported.
- * @param {NS} ns
- * @param {Material} material
- * @returns {number}
- */
-function materialMarkup(ns, material) {
-    const exported = material.exports
-        .map(route => ns.corporation.getMaterial(route.division, route.city, material.name).importAmount)
-        .reduce((sum, amount) => sum + amount, 0);
-    const cycle = {
-        markup: markupOf(material.desiredSellPrice, material.marketPrice),
-        sold: material.actualSellAmount,
-        stored: material.stored,
-        produced: material.productionAmount - exported,
-        floor: material.quality / ns.corporation.getMaterialData(material.name).baseMarkup,
-    };
-
-    return nextMaterialMarkup(cycle, material.marketPrice);
 }

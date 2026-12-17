@@ -1,5 +1,5 @@
-import { DIVISION_PLANS, EXPORT_ROUTES } from "/corp/config.js";
-import { fail, guarded } from "/corp/lib.js";
+import { DIVISION_PLANS, EXPORT_ROUTES } from "/corp-late/config.js";
+import { fail, guarded } from "/corp-late/lib.js";
 
 const FINISHED_PROGRESS = 100;
 /**

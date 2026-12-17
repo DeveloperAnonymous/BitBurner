@@ -1,5 +1,5 @@
-import { FUND_SHARE, MAIN_OFFICE_SAVING_CYCLES, MAIN_PRODUCT_CITY, OFFICE_GROWTH_STEP } from "/corp/config.js";
-import { isGrowthRound, plannedDivisions } from "/corp/lib.js";
+import { FUND_SHARE, MAIN_OFFICE_SAVING_CYCLES, MAIN_PRODUCT_CITY, OFFICE_GROWTH_STEP } from "/corp-late/config.js";
+import { isGrowthRound, plannedDivisions } from "/corp-late/lib.js";
 
 const CYCLE_SECONDS = 10;
 const CYCLE_MS = CYCLE_SECONDS * 1000;

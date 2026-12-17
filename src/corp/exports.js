@@ -25,20 +25,22 @@ export async function main(ns) {
             if (!ns.corporation.hasWarehouse(route.from, city)) continue;
 
             const wanted = targets.filter(target => ns.corporation.hasWarehouse(target, city));
-            syncRoutes(ns, { source: route.from, city, material: route.material, amount: route.amount ?? EXPORT_AMOUNT }, wanted);
+            syncRoutes(ns, route.from, city, route.material, wanted);
         }
     }
 }
 
 /**
  * @param {NS} ns
- * @param {{ source: string, city: CityName, material: CorpMaterialName, amount: string }} shipment
+ * @param {string} source
+ * @param {CityName} city
+ * @param {CorpMaterialName} material
  * @param {string[]} wanted target divisions in priority order, all in the same city
  */
-function syncRoutes(ns, { source, city, material, amount }, wanted) {
+function syncRoutes(ns, source, city, material, wanted) {
     const current = ns.corporation.getMaterial(source, city, material).exports;
     const inOrder = current.length === wanted.length
-        && current.every((route, index) => route.division === wanted[index] && route.city === city && route.amount === amount);
+        && current.every((route, index) => route.division === wanted[index] && route.city === city);
     if (inOrder) return;
 
     for (const route of current) {
@@ -48,7 +50,7 @@ function syncRoutes(ns, { source, city, material, amount }, wanted) {
 
     for (const target of wanted) {
         const label = `exportMaterial ${source} ${city} -> ${target} ${material}`;
-        if (!guarded(ns, label, () => ns.corporation.exportMaterial(source, city, target, city, material, amount))) return;
+        if (!guarded(ns, label, () => ns.corporation.exportMaterial(source, city, target, city, material, EXPORT_AMOUNT))) return;
     }
 
     relay(ns, `${source} ${city} exports ${material} to ${wanted.join(", ") || "nobody"}`);

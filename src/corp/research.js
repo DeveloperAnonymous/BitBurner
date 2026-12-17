@@ -21,7 +21,7 @@ export async function main(ns) {
 
         const makesProducts = ns.corporation.getDivision(plan.name).makesProducts;
         const available = makesProducts ? corpConstants.researchNames : corpConstants.researchNamesBase;
-        const groups = RESEARCH_PLAN.map(group => ({ names: group.names, rpShare: makesProducts ? group.productRpShare : group.rpShare }));
+        const groups = RESEARCH_PLAN.filter(group => makesProducts || !group.productOnly);
         buyResearchInOrder(ns, plan.name, groups, available);
     }
 }
@@ -29,7 +29,7 @@ export async function main(ns) {
 /**
  * @param {NS} ns
  * @param {string} divisionName
- * @param {{ names: CorpResearchName[], rpShare: number }[]} groups in priority order, with the share for this division
+ * @param {typeof RESEARCH_PLAN} groups
  * @param {CorpResearchName[]} available research names this division's industry offers
  */
 function buyResearchInOrder(ns, divisionName, groups, available) {
