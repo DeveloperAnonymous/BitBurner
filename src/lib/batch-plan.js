@@ -9,6 +9,7 @@
  * @typedef {{ hackThreads: number, hackWeakenThreads: number, growThreads: number, growWeakenThreads: number }} BatchThreads
  * @typedef {{ target: TargetStats, threads: BatchThreads, intervalMs: number, moneyPerSecond: number, averageRam: number }} TargetPlan
  * @typedef {{ strideMs: number, leadMs: number, maxConcurrentBatches: number }} Pacing
+ * @typedef {{ scriptRam: ScriptRam, pacing: Pacing }} Costs
  */
 
 export const MAX_STOLEN_FRACTION = 0.9;
@@ -81,16 +82,16 @@ export function difficulty(target, security) {
 }
 
 /**
- * RAM held by one batch over its life, in GB times ms. Each job runs from its launch, leadMs plus its worst-case
- * slowdown before it is needed, until it lands.
+ * RAM held by one batch over its life, in GB times ms. Each job runs from its launch, the pacing lead plus its
+ * worst-case slowdown before it is needed, until it lands.
  * @param {TargetStats} target
  * @param {BatchThreads} threads
- * @param {ScriptRam} scriptRam
- * @param {number} leadMs
+ * @param {Costs} costs
  */
-export function batchRamMs(target, threads, scriptRam, leadMs) {
+export function batchRamMs(target, threads, costs) {
+    const { scriptRam, pacing } = costs;
     const factor = durationFactor(target, batchSecurityRise(threads));
-    const held = (/** @type {number} */ ms) => ms * factor + leadMs;
+    const held = (/** @type {number} */ ms) => ms * factor + pacing.leadMs;
     const weakenThreads = threads.hackWeakenThreads + threads.growWeakenThreads;
 
     return threads.hackThreads * scriptRam.hackRam * held(target.hackMs)
@@ -112,12 +113,11 @@ export function expectedMoneyPerBatch(target, hackThreads) {
  * worth most at that RAM price, and the price is bisected until the plan fits.
  * @param {TargetStats[]} targets
  * @param {number} ramBudget
- * @param {ScriptRam} scriptRam
- * @param {Pacing} pacing
+ * @param {Costs} costs
  * @returns {TargetPlan[]} best earners first
  */
-export function planTargets(targets, ramBudget, scriptRam, pacing) {
-    const options = targets.map(target => batchOptions(target, scriptRam, pacing));
+export function planTargets(targets, ramBudget, costs) {
+    const options = targets.map(target => batchOptions(target, costs));
     let cheap = 0;
     let dear = Math.max(...options.flat().map(option => option.money / option.ramMs), 0);
     if (dear === 0) return [];
@@ -141,19 +141,18 @@ export function planTargets(targets, ramBudget, scriptRam, pacing) {
 
 /**
  * @param {TargetStats} target
- * @param {ScriptRam} scriptRam
- * @param {Pacing} pacing
+ * @param {Costs} costs
  * @returns {BatchOption[]}
  */
-function batchOptions(target, scriptRam, pacing) {
-    const intervalMs = Math.max(pacing.strideMs, target.weakenMs / pacing.maxConcurrentBatches);
+function batchOptions(target, costs) {
+    const intervalMs = Math.max(costs.pacing.strideMs, target.weakenMs / costs.pacing.maxConcurrentBatches);
     const largest = maxHackThreads(target.hackFraction);
     /** @type {BatchOption[]} */
     const options = [];
 
     for (let hackThreads = 1; hackThreads <= largest; hackThreads = nextHackThreads(hackThreads, largest)) {
         const threads = batchThreads(target, hackThreads);
-        options.push({ target, threads, money: expectedMoneyPerBatch(target, hackThreads), ramMs: batchRamMs(target, threads, scriptRam, pacing.leadMs), intervalMs });
+        options.push({ target, threads, money: expectedMoneyPerBatch(target, hackThreads), ramMs: batchRamMs(target, threads, costs), intervalMs });
     }
 
     return options;

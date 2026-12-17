@@ -22,7 +22,8 @@ const MONEY_TOLERANCE = 0.99;
 const DRIFT_MONEY_FRACTION = 0.9;
 const DRIFT_SECURITY_SLACK = 1;
 const PREP_SHARE = 0.25;
-const MIN_PREP_GAIN = 1.5;
+const MIN_PREP_GAIN = 1.25;
+const PREP_HORIZON_MS = 2 * 60 * 60 * 1000;
 const MIN_MONEY_FOR_GROWTH = 1;
 const HOME_RESERVE_FRACTION = 0.25;
 const DEFAULT_HOME_RESERVE_GB = 64;
@@ -87,15 +88,15 @@ export async function main(ns) {
         drainReports(ns, batcher.tally);
 
         if (now >= nextReplanAt) {
-            replan(ns, batcher, now);
+            replan(ns, batcher);
             nextReplanAt = now + REPLAN_MS;
         }
 
-        advanceTargets(ns, batcher, now);
-        launchDueJobs(ns, batcher, now);
+        advanceTargets(ns, batcher);
+        launchDueJobs(ns, batcher);
 
         if (now >= nextStatusAt) {
-            printStatus(ns, batcher, now);
+            printStatus(ns, batcher);
             nextStatusAt = now + STATUS_MS;
         }
 
@@ -173,14 +174,15 @@ function countByScript(counts, script) {
 
 /**
  * Refreshes the network, measures every target and splits the RAM budget. Batches run only on ready targets.
- * When the ideal plan earns MIN_PREP_GAIN times what ready targets alone earn, the targets it wants that still need
- * prepping get PREP_SHARE of the budget, so income from ready targets goes on while the next ones prep. With
- * nothing ready, prepping gets everything.
+ * The ideal plan values each unready target by the share of PREP_HORIZON_MS left after prepping it. When it earns
+ * MIN_PREP_GAIN times what ready targets alone earn, the targets it wants that still need prepping get PREP_SHARE
+ * of the budget, so income from ready targets goes on while the next ones prep. With nothing ready, prepping gets
+ * everything.
  * @param {NS} ns
  * @param {Batcher} batcher
- * @param {number} now
  */
-function replan(ns, batcher, now) {
+function replan(ns, batcher) {
+    const now = Date.now();
     const servers = scanNetwork(ns);
     rootAll(ns, servers);
     batcher.hosts = copyBatchScripts(ns, workerHosts(ns, servers));
@@ -190,14 +192,17 @@ function replan(ns, batcher, now) {
     const budget = batchBudget(ns, batcher);
     const targets = measureTargets(ns, servers);
     const readyTargets = targets.filter(stats => isReady(ns, batcher, stats.name));
-    const ideal = planTargets(targets, budget, batcher.scriptRam, PACING);
-    const readyOnly = planTargets(readyTargets, budget - prepRamInUse(batcher), batcher.scriptRam, PACING);
+    const costs = { scriptRam: batcher.scriptRam, pacing: PACING };
+    const prepRamIfChosen = prepBudget(budget, 1, readyTargets.length);
+    const discounted = targets.map(stats => readyTargets.includes(stats) ? stats : discountByPrepTime(ns, costs.scriptRam, stats, prepRamIfChosen));
+    const ideal = planTargets(discounted, budget, costs);
+    const readyOnly = planTargets(readyTargets, budget - prepRamInUse(batcher), costs);
     const isWorthPrepping = totalIncome(ideal) >= totalIncome(readyOnly) * MIN_PREP_GAIN;
     const unready = ideal.map(plan => plan.target.name).filter(target => !readyTargets.some(stats => stats.name === target));
     batcher.prepTargets = isWorthPrepping ? unready : [];
     batcher.prepBudget = prepBudget(budget, batcher.prepTargets.length, readyTargets.length);
 
-    const plans = batcher.prepBudget === 0 ? readyOnly : planTargets(readyTargets, budget - Math.max(batcher.prepBudget, prepRamInUse(batcher)), batcher.scriptRam, PACING);
+    const plans = batcher.prepBudget === 0 ? readyOnly : planTargets(readyTargets, budget - Math.max(batcher.prepBudget, prepRamInUse(batcher)), costs);
     batcher.plans = new Map(plans.map(plan => [plan.target.name, plan]));
 
     for (const [target, state] of batcher.states) {
@@ -205,6 +210,36 @@ function replan(ns, batcher, now) {
             batcher.states.set(target, { ...state, mode: "drain", busyUntil: state.nextLandAt + PREP_SETTLE_MS });
         }
     }
+}
+
+/**
+ * The target with its money scaled to the part of PREP_HORIZON_MS left once prepping it with prepRam is done.
+ * @param {NS} ns
+ * @param {ScriptRam} scriptRam
+ * @param {TargetStats} stats
+ * @param {number} prepRam
+ * @returns {TargetStats}
+ */
+function discountByPrepTime(ns, scriptRam, stats, prepRam) {
+    const prepMs = prepRamMs(ns, scriptRam, stats) / Math.max(prepRam, 1) + stats.weakenMs;
+    const horizonLeft = Math.max(0, PREP_HORIZON_MS - prepMs) / PREP_HORIZON_MS;
+
+    return { ...stats, maxMoney: stats.maxMoney * horizonLeft };
+}
+
+/**
+ * RAM times ms to weaken a target to minimum security and grow it to max money, at minimum-security speed.
+ * @param {NS} ns
+ * @param {ScriptRam} scriptRam
+ * @param {TargetStats} stats
+ */
+function prepRamMs(ns, scriptRam, stats) {
+    const money = Math.max(ns.getServerMoneyAvailable(stats.name), MIN_MONEY_FOR_GROWTH);
+    const growThreads = Math.log(Math.max(1, stats.maxMoney / money)) / stats.growLog * GROW_SAFETY;
+    const excessSecurity = ns.getServerSecurityLevel(stats.name) - stats.minSecurity;
+    const weakenThreads = (excessSecurity + growThreads * GROW_SECURITY_PER_THREAD) / WEAKEN_PER_THREAD;
+
+    return growThreads * scriptRam.growRam * stats.growMs + weakenThreads * scriptRam.weakenRam * stats.weakenMs;
 }
 
 /** @param {TargetPlan[]} plans */
@@ -254,9 +289,9 @@ function hasDrifted(ns, target, state) {
 /**
  * @param {NS} ns
  * @param {Batcher} batcher
- * @param {number} now
  */
-function advanceTargets(ns, batcher, now) {
+function advanceTargets(ns, batcher) {
+    const now = Date.now();
     for (const [target, state] of [...batcher.states]) {
         if (state.mode !== "batch" && now >= state.busyUntil) batcher.states.delete(target);
     }
@@ -265,18 +300,15 @@ function advanceTargets(ns, batcher, now) {
         const target = plan.target.name;
         const state = batcher.states.get(target);
         if (state?.mode === "batch") {
-            scheduleBatches(batcher, plan, state, now);
+            scheduleBatches(batcher, plan, state);
             continue;
         }
 
         if (state === undefined && isPrepped(ns, target)) batcher.states.set(target, { mode: "batch", nextLandAt: 0, busyUntil: 0, prepRam: 0, securityRise: 0, stolen: 0 });
     }
 
-    let free = freeRamByHost(ns, batcher);
     const waiting = batcher.prepTargets.filter(target => !batcher.states.has(target));
-    for (const target of waiting) {
-        free = launchPrep(ns, batcher, target, unusedPrepBudget(batcher), free, now);
-    }
+    for (const target of waiting) launchPrep(ns, batcher, target);
 }
 
 /** @param {Batcher} batcher */
@@ -294,18 +326,17 @@ function prepRamInUse(batcher) {
  * @param {Batcher} batcher
  * @param {TargetPlan} plan
  * @param {TargetState} state
- * @param {number} now
  */
-function scheduleBatches(batcher, plan, state, now) {
+function scheduleBatches(batcher, plan, state) {
     state.securityRise = Math.max(state.securityRise, batchSecurityRise(plan.threads));
     state.stolen = Math.max(state.stolen, stolenFraction(plan.target, plan.threads.hackThreads));
 
     const factor = durationFactor(plan.target, state.securityRise);
-    const firstPossibleLanding = now + plan.target.weakenMs * factor + LEAD_MS;
+    const firstPossibleLanding = Date.now() + plan.target.weakenMs * factor + LEAD_MS;
     if (state.nextLandAt < firstPossibleLanding) state.nextLandAt = firstPossibleLanding;
 
     while (state.nextLandAt <= firstPossibleLanding + TICK_MS) {
-        batcher.pending.push(...batchJobs(batcher.scriptRam, plan, state.nextLandAt, factor));
+        batcher.pending.push(...batchJobs(batcher.scriptRam, plan, { landAt: state.nextLandAt, factor }));
         state.nextLandAt += plan.intervalMs;
     }
 
@@ -313,25 +344,33 @@ function scheduleBatches(batcher, plan, state, now) {
 }
 
 /**
- * Hack, weaken, grow, weaken land SPACER_MS apart from landAt. Each launches LEAD_MS before its worst-case start.
+ * Hack, weaken, grow, weaken land SPACER_MS apart from slot.landAt. Each launches LEAD_MS before its start at
+ * slot.factor times its minimum-security duration.
  * @param {ScriptRam} scriptRam
  * @param {TargetPlan} plan
- * @param {number} landAt
- * @param {number} factor
+ * @param {{ landAt: number, factor: number }} slot
  * @returns {PendingJob[]}
  */
-function batchJobs(scriptRam, plan, landAt, factor) {
+function batchJobs(scriptRam, plan, slot) {
     const { target, threads } = plan;
     /** @type {BatchRecord} */
     const batch = { cancelled: false, started: false, jobs: [] };
-    const job = (/** @type {string} */ script, /** @type {number} */ ramPerThread, /** @type {number} */ count, /** @type {number} */ jobLandAt, /** @type {number} */ durationMs) =>
-        ({ script, ramPerThread, threads: count, landAt: jobLandAt, launchAt: jobLandAt - durationMs * factor - LEAD_MS, target: target.name, batch });
+    /** @param {{ script: string, ramPerThread: number, threads: number, landAt: number, durationMs: number }} spec */
+    const job = spec => ({
+        script: spec.script,
+        ramPerThread: spec.ramPerThread,
+        threads: spec.threads,
+        landAt: spec.landAt,
+        launchAt: spec.landAt - spec.durationMs * slot.factor - LEAD_MS,
+        target: target.name,
+        batch,
+    });
 
     batch.jobs = [
-        job(HACK_SCRIPT, scriptRam.hackRam, threads.hackThreads, landAt, target.hackMs),
-        job(WEAKEN_SCRIPT, scriptRam.weakenRam, threads.hackWeakenThreads, landAt + SPACER_MS, target.weakenMs),
-        job(GROW_SCRIPT, scriptRam.growRam, threads.growThreads, landAt + 2 * SPACER_MS, target.growMs),
-        job(WEAKEN_SCRIPT, scriptRam.weakenRam, threads.growWeakenThreads, landAt + 3 * SPACER_MS, target.weakenMs),
+        job({ script: HACK_SCRIPT, ramPerThread: scriptRam.hackRam, threads: threads.hackThreads, landAt: slot.landAt, durationMs: target.hackMs }),
+        job({ script: WEAKEN_SCRIPT, ramPerThread: scriptRam.weakenRam, threads: threads.hackWeakenThreads, landAt: slot.landAt + SPACER_MS, durationMs: target.weakenMs }),
+        job({ script: GROW_SCRIPT, ramPerThread: scriptRam.growRam, threads: threads.growThreads, landAt: slot.landAt + 2 * SPACER_MS, durationMs: target.growMs }),
+        job({ script: WEAKEN_SCRIPT, ramPerThread: scriptRam.weakenRam, threads: threads.growWeakenThreads, landAt: slot.landAt + 3 * SPACER_MS, durationMs: target.weakenMs }),
     ];
 
     return batch.jobs;
@@ -343,9 +382,9 @@ function batchJobs(scriptRam, plan, landAt, factor) {
  * and weakens that undo it.
  * @param {NS} ns
  * @param {Batcher} batcher
- * @param {number} now
  */
-function launchDueJobs(ns, batcher, now) {
+function launchDueJobs(ns, batcher) {
+    const now = Date.now();
     const dueCount = batcher.pending.findIndex(job => job.launchAt > now);
     const due = batcher.pending.splice(0, dueCount === -1 ? batcher.pending.length : dueCount);
     const free = freeRamByHost(ns, batcher);
@@ -353,7 +392,7 @@ function launchDueJobs(ns, batcher, now) {
     for (const job of due) {
         if (job.batch.cancelled) continue;
 
-        const parts = job.batch.started || hasRoomLater(batcher, free, job.batch, now) ? splitAcrossHosts(free, job.threads, job.ramPerThread) : null;
+        const parts = job.batch.started || hasRoomLater(batcher, free, job.batch) ? splitAcrossHosts(free, job.threads, job.ramPerThread) : null;
         job.batch.started = true;
         if (parts === null) {
             job.batch.cancelled = true;
@@ -361,7 +400,7 @@ function launchDueJobs(ns, batcher, now) {
             continue;
         }
 
-        for (const part of parts) startJob(ns, batcher, job, part);
+        for (const part of parts) startJob(ns, batcher, { job, ...part });
     }
 }
 
@@ -371,9 +410,9 @@ function launchDueJobs(ns, batcher, now) {
  * @param {Batcher} batcher
  * @param {Map<string, number>} free
  * @param {BatchRecord} batch
- * @param {number} now
  */
-function hasRoomLater(batcher, free, batch, now) {
+function hasRoomLater(batcher, free, batch) {
+    const now = Date.now();
     const freeNow = placeableRam(free, largestThreadRam(batcher.scriptRam));
     const ownJobs = [...batch.jobs].sort((a, b) => a.launchAt - b.launchAt);
     let ownClaimed = 0;
@@ -398,34 +437,32 @@ function jobRam(job) {
 /**
  * @param {NS} ns
  * @param {Batcher} batcher
- * @param {PendingJob} job
- * @param {{ host: string, threads: number }} part
+ * @param {{ job: PendingJob, host: string, threads: number }} placement
  */
-function startJob(ns, batcher, job, part) {
-    const pid = ns.exec(job.script, part.host, part.threads, job.target, job.landAt, batcher.jobCounter++);
+function startJob(ns, batcher, placement) {
+    const { job, host, threads } = placement;
+    const pid = ns.exec(job.script, host, threads, job.target, job.landAt, batcher.jobCounter++);
     if (pid === 0) {
-        reportFailure(ns, `${job.script} x${part.threads} on ${part.host} did not start`);
+        reportFailure(ns, `${job.script} x${threads} on ${host} did not start`);
         job.batch.cancelled = true;
 
         return;
     }
 
-    batcher.held.push({ ram: part.threads * job.ramPerThread, endsAt: job.landAt });
+    batcher.held.push({ ram: threads * job.ramPerThread, endsAt: job.landAt });
 }
 
 /**
- * Weakens to minimum security and grows to max money, landing weaken, grow, weaken, within ramLimit.
+ * Weakens to minimum security and grows to max money, landing weaken, grow, weaken, within the unused prep budget.
  * @param {NS} ns
  * @param {Batcher} batcher
  * @param {string} target
- * @param {number} ramLimit
- * @param {Map<string, number>} free
- * @param {number} now
- * @returns {Map<string, number>} free RAM left
  */
-function launchPrep(ns, batcher, target, ramLimit, free, now) {
+function launchPrep(ns, batcher, target) {
+    const now = Date.now();
+    const free = freeRamByHost(ns, batcher);
     const prepRam = largestThreadRam(batcher.scriptRam);
-    const capacity = Math.min(threadCapacity(free, prepRam), Math.floor(ramLimit / prepRam));
+    const capacity = Math.min(threadCapacity(free, prepRam), Math.floor(unusedPrepBudget(batcher) / prepRam));
     const threads = prepThreads(ns, target, capacity);
     const landAt = now + ns.getWeakenTime(target) + LEAD_MS;
     const jobs = [
@@ -433,27 +470,24 @@ function launchPrep(ns, batcher, target, ramLimit, free, now) {
         { script: GROW_SCRIPT, threads: threads.growThreads, landAt: landAt + SPACER_MS },
         { script: WEAKEN_SCRIPT, threads: threads.growWeakenThreads, landAt: landAt + 2 * SPACER_MS },
     ].filter(job => job.threads > 0);
-    if (jobs.length === 0) return free;
+    if (jobs.length === 0) return;
 
-    const remaining = new Map(free);
     /** @type {BatchRecord} */
     const batch = { cancelled: false, started: true, jobs: [] };
     for (const job of jobs) {
-        const parts = splitAcrossHosts(remaining, job.threads, prepRam);
+        const parts = splitAcrossHosts(free, job.threads, prepRam);
         if (parts === null) {
             reportFailure(ns, `Prep of ${target} did not fit in the ${capacity} threads counted as free; retrying`);
 
-            return free;
+            return;
         }
 
         const pending = { ...job, ramPerThread: prepRam, launchAt: now, target, batch };
-        for (const part of parts) startJob(ns, batcher, pending, part);
+        for (const part of parts) startJob(ns, batcher, { job: pending, ...part });
     }
 
     const prepRamUsed = jobs.reduce((total, job) => total + job.threads * prepRam, 0);
     batcher.states.set(target, { mode: "prep", nextLandAt: 0, busyUntil: landAt + 2 * SPACER_MS + PREP_SETTLE_MS, prepRam: prepRamUsed, securityRise: 0, stolen: 0 });
-
-    return remaining;
 }
 
 /**
@@ -478,9 +512,9 @@ function prepThreads(ns, target, capacity) {
 /**
  * @param {NS} ns
  * @param {Batcher} batcher
- * @param {number} now
  */
-function printStatus(ns, batcher, now) {
+function printStatus(ns, batcher) {
+    const now = Date.now();
     const tally = batcher.tally;
     const seconds = (now - tally.since) / 1000;
     const planned = totalIncome([...batcher.plans.values()]);
