@@ -26,7 +26,6 @@ const MIN_PREP_GAIN = 1.25;
 const PREP_HORIZON_MS = 2 * 60 * 60 * 1000;
 const MIN_MONEY_FOR_GROWTH = 1;
 const HOME_RESERVE_FRACTION = 0.25;
-const DEFAULT_HOME_RESERVE_GB = 64;
 const GROWTH_LOG_CAP = 0.00349388925425578;
 const GROWTH_BASE_INCREMENT = 0.03;
 // scan can list the TOR darkweb node, and the getServer* functions throw on darknet servers.
@@ -52,25 +51,15 @@ const CRACKERS = [
  * @typedef {{ ram: number, endsAt: number }} HeldRam
  * @typedef {{ stolen: number, hacks: number, late: Map<string, number>, cancelled: Map<string, number>, since: number }} Tally
  * @typedef {{
- *   scriptRam: ScriptRam, shareThreadRam: number, homeReserveGb: number, hosts: string[], reserves: Map<string, number>,
+ *   scriptRam: ScriptRam, shareThreadRam: number, hosts: string[], reserves: Map<string, number>,
  *   plans: Map<string, TargetPlan>, prepTargets: string[], prepBudget: number, states: Map<string, TargetState>,
  *   pending: PendingJob[], held: HeldRam[], tally: Tally, jobCounter: number
  * }} Batcher
  */
 
-/**
- * Usage: run propagate.js [homeReserveGb]. homeReserveGb is the RAM kept free on home for other scripts, at least
- * DEFAULT_HOME_RESERVE_GB or a quarter of home.
- * @param {NS} ns
- */
+/** @param {NS} ns */
 export async function main(ns) {
     ns.disableLog("ALL");
-    const [homeReserveGb = DEFAULT_HOME_RESERVE_GB] = ns.args;
-    if (typeof homeReserveGb !== "number" || homeReserveGb < 0) {
-        ns.tprint(`propagate.js takes an optional home reserve in GB, got ${JSON.stringify(ns.args)}`);
-
-        return;
-    }
 
     let scriptRam = readScriptRam(ns);
     while (scriptRam === null) {
@@ -79,7 +68,7 @@ export async function main(ns) {
     }
 
     ns.port.clear(REPORT_PORT);
-    const batcher = newBatcher(scriptRam, ns.getScriptRam(SHARE_SCRIPT, "home"), homeReserveGb);
+    const batcher = newBatcher(scriptRam, ns.getScriptRam(SHARE_SCRIPT, "home"));
     let nextReplanAt = 0;
     let nextStatusAt = Date.now() + STATUS_MS;
 
@@ -107,14 +96,12 @@ export async function main(ns) {
 /**
  * @param {ScriptRam} scriptRam
  * @param {number} shareThreadRam
- * @param {number} homeReserveGb
  * @returns {Batcher}
  */
-function newBatcher(scriptRam, shareThreadRam, homeReserveGb) {
+function newBatcher(scriptRam, shareThreadRam) {
     return {
         scriptRam,
         shareThreadRam,
-        homeReserveGb,
         hosts: [],
         reserves: new Map(),
         plans: new Map(),
@@ -546,7 +533,7 @@ function batchBudget(ns, batcher) {
     const threadRam = largestThreadRam(batcher.scriptRam);
 
     return batcher.hosts.reduce((total, host) => {
-        const room = usableRam(ns, host, batcher.homeReserveGb) - (batcher.reserves.get(host) ?? 0) - otherScriptsRam(ns, host);
+        const room = usableRam(ns, host) - (batcher.reserves.get(host) ?? 0) - otherScriptsRam(ns, host);
 
         return total + Math.floor(Math.max(0, room) / threadRam) * threadRam;
     }, 0);
@@ -729,21 +716,20 @@ function freeRamByHost(ns, batcher) {
     return new Map(batcher.hosts.map(host => {
         const unclaimedReserve = batcher.reserves.get(host) ?? 0;
 
-        return [host, Math.max(0, usableRam(ns, host, batcher.homeReserveGb) - ns.getServerUsedRam(host) - unclaimedReserve)];
+        return [host, Math.max(0, usableRam(ns, host) - ns.getServerUsedRam(host) - unclaimedReserve)];
     }));
 }
 
 /**
- * Max RAM minus the space kept free on home for other scripts.
+ * Max RAM, less HOME_RESERVE_FRACTION of home kept free for other scripts.
  * @param {NS} ns
  * @param {string} host
- * @param {number} homeReserveGb
  */
-function usableRam(ns, host, homeReserveGb) {
+function usableRam(ns, host) {
     const maxRam = ns.getServerMaxRam(host);
     if (host !== "home") return maxRam;
 
-    return Math.max(0, maxRam - Math.max(homeReserveGb, maxRam * HOME_RESERVE_FRACTION));
+    return maxRam * (1 - HOME_RESERVE_FRACTION);
 }
 
 /**
