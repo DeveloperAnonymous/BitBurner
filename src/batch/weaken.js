@@ -1,11 +1,16 @@
+const REPORT_PORT = 12;
+
 /** @param {NS} ns */
 export async function main(ns) {
-    const [target, additionalMsec] = ns.args;
-    if (typeof target !== "string" || typeof additionalMsec !== "number") {
-        ns.tprint(`batch/weaken.js needs (target, delayMs, tag), got ${JSON.stringify(ns.args)}`);
+    const [target, landAt] = ns.args;
+    if (typeof target !== "string" || typeof landAt !== "number") {
+        ns.tprint(`batch/weaken.js needs (target, landAtMs, tag), got ${JSON.stringify(ns.args)}`);
 
         return;
     }
 
-    await ns.weaken(target, { additionalMsec });
+    const additionalMsec = landAt - Date.now() - ns.getWeakenTime(target);
+    if (additionalMsec < 0) ns.port.write(REPORT_PORT, { kind: "late", script: "weaken" });
+
+    await ns.weaken(target, { additionalMsec: Math.max(0, additionalMsec) });
 }

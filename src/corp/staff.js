@@ -131,7 +131,7 @@ function hireToSize(ns, divisionName, city) {
  * @returns {JobWeights}
  */
 function layoutFor(ns, plan, city, round) {
-    if (plan.role === "product") return city === MAIN_PRODUCT_CITY ? JOB_LAYOUTS.balanced : JOB_LAYOUTS.productSupport;
+    if (plan.role === "product") return city === MAIN_PRODUCT_CITY ? JOB_LAYOUTS.productMain : JOB_LAYOUTS.productSupport;
     if (isGrowthRound(round)) return JOB_LAYOUTS.engineerHeavy;
     if (round > 1) return JOB_LAYOUTS.materialWithResearch;
 

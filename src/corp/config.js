@@ -61,13 +61,13 @@ export const UPGRADE_LEVELS = {
 
 /** @type {CorpUpgradeName[]} levelled upgrades bought from GROWTH_ROUND on, in priority order */
 export const GROWTH_UPGRADES = [
+    "ABC SalesBots",
     "Smart Factories",
     "Smart Storage",
     "FocusWires",
     "Neural Accelerators",
     "Speech Processor Implants",
     "Nuoptimal Nootropic Injector Implants",
-    "ABC SalesBots",
     "Project Insight",
 ];
 
@@ -79,10 +79,10 @@ export const FUND_SHARE = {
     warehouse: 0.02,
     boost: 0.1,
     mainOffice: 1,
-    supportOffice: 0.05,
+    supportOffice: 0.1,
     materialOffice: 0.02,
-    productDesign: 0.01,
-    productMarketing: 0.01,
+    productDesign: 0.05,
+    productMarketing: 0.05,
 };
 
 export const OFFICE_GROWTH_STEP = { main: 15, support: 9, material: 3 };
@@ -101,7 +101,9 @@ export const JOB_LAYOUTS = {
     /** @type {JobWeights} */
     engineerHeavy: { Engineer: 2, "Research & Development": 1, Operations: 1, Business: 1, Management: 1 },
     /** @type {JobWeights} */
-    productSupport: { Engineer: 1, Operations: 1, Business: 1, Management: 1, "Research & Development": 4 },
+    productSupport: { Engineer: 1, Operations: 1, Business: 1, Management: 1, "Research & Development": 8 },
+    /** @type {JobWeights} */
+    productMain: { Engineer: 4, Management: 4, Operations: 1, Business: 1 },
 };
 
 /** Round 1: keep the whole Agriculture office on R&D until it has this much RP. */
@@ -149,14 +151,14 @@ export const RESEARCH_PLAN = [
 export const OFFER_TARGET = { 1: 300e9, 2: 3e12, 3: 30e12, 4: 300e12 };
 
 /** Without reaching the target, accept once the best offer of the last window is within this share of the window before. */
-export const PLATEAU_WINDOW_CYCLES = 15;
+export const PLATEAU_WINDOW_CYCLES = 10;
 export const PLATEAU_TOLERANCE = 0.03;
 
 /** @type {Record<string, number>} RP each division needs before round 2 is accepted */
 export const SECOND_ROUND_RP = { Agri: 350, Chem: 200 };
 
 /** From round 3 on, finished products each product division needs before an offer is accepted. */
-export const FINISHED_PRODUCTS_TO_ACCEPT = 1;
+export const FINISHED_PRODUCTS_TO_ACCEPT = 0;
 
 /**
  * Profit per second at which /corp-late/ takes over. Its spending and extra divisions starve a young corporation,
@@ -170,4 +172,4 @@ export const OFFER_HISTORY_FILE = "corp/offers.txt";
 export const IPO_SHARES = 0;
 
 /** Share of profit paid to shareholders once public; the rest stays in the corporation to keep it growing. */
-export const DIVIDEND_RATE = 0.1;
+export const DIVIDEND_RATE = 0;
