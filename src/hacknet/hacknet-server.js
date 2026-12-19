@@ -6,45 +6,57 @@ const CONFIG = {
     cacheFullShare: 0.9,       // buy cache when hashes are this full and nothing is draining them
 };
 
-// Production per level, before multipliers (the game's HacknetServerConstants.HashesPerLevel).
-const HASHES_PER_LEVEL = 0.001;
 const RAM_BONUS_BASE = 1.07;   // production x1.07 for each doubling of a server's RAM
 
 /**
  * Hacknet Server manager for BitNode 9 (or any run with Hacknet Servers). BEST EFFORT: written from memory of the API,
  * not tested in the game.
  *
- * Every loop it prices each possible purchase (a new server, or one more level, RAM doubling or core on any server)
- * against how many extra hashes per second it brings, buys the one that pays back fastest, and repeats while it is
- * affordable and pays back within --payback hours. It also keeps hash capacity big enough for the upgrade you are
- * spending hashes on, and spends hashes on that upgrade as soon as it can.
+ * Every loop it works out what each possible purchase would pay back, and buys the one that pays back fastest, then
+ * repeats while it is affordable and pays back within --payback hours:
+ *  - an upgrade (one more level, RAM doubling or core on a server) is judged by the extra hashes per second it brings.
+ *  - a new server is judged by what an average one of your existing servers produces. Its own base production is tiny,
+ *    but its first upgrades are cheap, so it is worth about as much as the servers you already have once upgraded.
+ *    Its price is multiplied by --server-overhead to allow for the cost of that catching up.
+ * So servers get bought once the best upgrade has become a worse deal than a new server. If a server is the best deal
+ * but you can't afford it yet, it waits and saves rather than spending on worse upgrades.
  *
- * run /hacknet-server.js [--spend "Sell for Money"] [--target <server>] [--budget 0.5] [--reserve 0] [--payback 4]
- *                 [--hash-value 250000]
- *   --spend       the hash upgrade to spend hashes on (exact name; the script lists the valid ones if you get it wrong)
- *   --target      server for upgrades that need one ("Reduce Minimum Security", "Increase Maximum Money")
- *   --budget      share of your money (above --reserve) one purchase may use
- *   --reserve     money never to spend on Hacknet
- *   --payback     only buy upgrades that pay for themselves within this many hours
- *   --hash-value  what a hash is worth in money, used only to judge payback (Sell for Money gives about $250k per hash)
+ * Two limits decide how much money it uses:
+ *   --budget  how much of your money ONE upgrade may use (0.5 = up to half of it), after keeping --reserve back
+ *   --payback anything it buys must pay for itself within this many hours
+ * New servers may use all of your money above --reserve. To let it use everything, add --all.
+ *
+ * run /hacknet-server.js [--all] [--spend "Sell for Money"] [--target <server>] [--budget 0.5] [--reserve 0]
+ *                       [--payback 4] [--server-overhead 2] [--hash-value 250000]
+ *   --all           shorthand for --budget 1 --reserve 0 --payback no limit: spend money on anything that pays back
+ *   --spend         the hash upgrade to spend hashes on (exact name; the script lists the valid ones if you get it wrong)
+ *   --target        server for upgrades that need one ("Reduce Minimum Security", "Increase Maximum Money")
+ *   --reserve       money never to spend on Hacknet
+ *   --server-overhead  what a new server really costs, as a multiple of its price, once you count upgrading it (default 2)
+ *   --hash-value    what a hash is worth in money, used only to judge payback and income (Sell for Money gives about $250k)
  * @param {NS} ns
  */
 export async function main(ns) {
     ns.disableLog("ALL");
-    const flags = ns.flags([["spend", "Sell for Money"], ["target", ""], ["budget", 0.5], ["reserve", 0], ["payback", 4], ["hash-value", 250000]]);
+    const flags = ns.flags([["all", false], ["spend", "Sell for Money"], ["target", ""], ["budget", 0.5], ["reserve", 0], ["payback", 4], ["server-overhead", 2], ["hash-value", 250000]]);
+    if (flags.all) {
+        flags.budget = 1;
+        flags.reserve = 0;
+        flags.payback = Infinity;
+    }
 
     if (!validSpend(ns, flags)) return;
 
-    let lastStatus = 0;
+    const state = { lastStatus: 0, bought: { server: 0, level: 0, ram: 0, core: 0, cache: 0 } };
     while (true) {
-        buyUpgrades(ns, flags);
+        buyServersAndUpgrades(ns, flags, state);
         spendHashes(ns, flags);
-        ensureCache(ns, flags);   // after spending, so full hashes that were about to be spent don't trigger a purchase
+        ensureCache(ns, flags, state);   // after spending, so full hashes that were about to be spent don't trigger a purchase
 
         const now = Date.now();
-        if (now - lastStatus > CONFIG.statusEveryMs) {
-            lastStatus = now;
-            ns.print(statusLine(ns));
+        if (now - state.lastStatus > CONFIG.statusEveryMs) {
+            state.lastStatus = now;
+            ns.print(statusLine(ns, flags, state));
         }
 
         await ns.sleep(CONFIG.loopMs);
@@ -63,11 +75,11 @@ function validSpend(ns, flags) {
     } catch { /* can't validate; the game will refuse a wrong name itself */ }
 
     if (names && !names.includes(flags.spend)) {
-        ns.tprint(`hacknet.js: "${flags.spend}" isn't a hash upgrade. Valid names: ${names.join(", ")}`);
+        ns.tprint(`hacknet-server.js: "${flags.spend}" isn't a hash upgrade. Valid names: ${names.join(", ")}`);
         return false;
     }
     if (/minimum security|maximum money/i.test(flags.spend) && !flags.target) {
-        ns.tprint(`hacknet.js: "${flags.spend}" needs a server. Add --target <server>.`);
+        ns.tprint(`hacknet-server.js: "${flags.spend}" needs a server. Add --target <server>.`);
         return false;
     }
 
@@ -75,59 +87,102 @@ function validSpend(ns, flags) {
 }
 
 /**
- * Money that may go into Hacknet right now.
+ * Money that one upgrade may use: your money above the reserve, times the budget share.
  * @param {NS} ns
  * @param {Record<string, any>} flags
  */
-function available(ns, flags) {
+function upgradeBudget(ns, flags) {
     return Math.max(0, ns.getPlayer().money - flags.reserve) * flags.budget;
 }
 
 /**
- * Buys the fastest-paying upgrade again and again while it is affordable and within the payback limit.
+ * Money that a new server may use: everything above the reserve.
  * @param {NS} ns
  * @param {Record<string, any>} flags
  */
-function buyUpgrades(ns, flags) {
+function serverBudget(ns, flags) {
+    return Math.max(0, ns.getPlayer().money - flags.reserve);
+}
+
+/**
+ * @typedef {{ kind: string, cost: number, paybackHours: number, budget: number, buy: () => boolean }} Option
+ * @typedef {{ lastStatus: number, bought: Record<string, number> }} State
+ */
+
+/**
+ * Buys the next server or upgrade again and again while it is affordable.
+ * @param {NS} ns
+ * @param {Record<string, any>} flags
+ * @param {State} state
+ */
+function buyServersAndUpgrades(ns, flags, state) {
     for (let i = 0; i < CONFIG.maxPurchasesPerLoop; i++) {
-        const option = bestOption(ns, flags);
-        if (!option || option.cost > available(ns, flags)) return;
-        if (option.paybackHours > flags.payback && option.kind !== "first") return;
+        const option = nextOption(ns, flags);
+        if (!option || option.cost > option.budget) return;
+        if (option.paybackHours > flags.payback) return;
         if (!option.buy()) return;
+
+        state.bought[option.kind]++;
+        if (option.kind === "server") ns.print(`bought server #${ns.hacknet.numNodes()} for $${Math.round(option.cost).toLocaleString("en-US")}`);
     }
 }
 
 /**
- * @typedef {{ kind: string, cost: number, paybackHours: number, buy: () => boolean }} Option
- */
-
-/**
- * The purchase that pays itself back soonest, or the first server when you have none.
+ * The server if it pays back faster than the best upgrade (waiting for the money if you don't have it yet), otherwise
+ * the best upgrade. With no servers at all, the first one.
  * @param {NS} ns
  * @param {Record<string, any>} flags
  * @returns {Option | null}
  */
-function bestOption(ns, flags) {
+function nextOption(ns, flags) {
     const hacknet = ns.hacknet;
     const count = hacknet.numNodes();
-    const newNodeCost = hacknet.getPurchaseNodeCost();
-    if (count === 0) return Number.isFinite(newNodeCost) ? { kind: "first", cost: newNodeCost, paybackHours: 0, buy: () => hacknet.purchaseNode() !== -1 } : null;
+    const serverCost = hacknet.getPurchaseNodeCost();
+    const canAddServer = count < hacknet.maxNumNodes() && Number.isFinite(serverCost);
+    const server = canAddServer ? { kind: "server", cost: serverCost, paybackHours: 0, budget: serverBudget(ns, flags), buy: () => hacknet.purchaseNode() !== -1 } : null;
+    if (count === 0) return server;
 
     const stats = Array.from({ length: count }, (_, node) => hacknet.getNodeStats(node));
-    const multiplier = productionMultiplier(stats);
+    const upgrade = bestUpgrade(ns, flags, stats);
+    if (!server) return upgrade;
+
+    server.paybackHours = serverPaybackHours(serverCost, stats, flags);
+
+    return !upgrade || server.paybackHours <= upgrade.paybackHours ? server : upgrade;
+}
+
+/**
+ * Hours for a new server to pay for itself, assuming it ends up producing what your average server does and that
+ * getting it there costs --server-overhead times its price.
+ * @param {number} cost
+ * @param {HacknetNodeStats[]} stats
+ * @param {Record<string, any>} flags
+ */
+function serverPaybackHours(cost, stats, flags) {
+    const averageIncome = incomePerSecond(stats, flags) / stats.length;
+
+    return averageIncome > 0 ? cost * flags["server-overhead"] / averageIncome / 3600 : Infinity;
+}
+
+/**
+ * The upgrade that pays itself back soonest, or null when none brings any production.
+ * @param {NS} ns
+ * @param {Record<string, any>} flags
+ * @param {HacknetNodeStats[]} stats
+ * @returns {Option | null}
+ */
+function bestUpgrade(ns, flags, stats) {
+    const hacknet = ns.hacknet;
+    const budget = upgradeBudget(ns, flags);
     const candidates = [];
 
     stats.forEach((node, index) => {
         candidates.push(
-            candidate("level", hacknet.getLevelUpgradeCost(index, 1), node.production / node.level, flags, () => hacknet.upgradeLevel(index, 1)),
-            candidate("ram", hacknet.getRamUpgradeCost(index, 1), node.production * (RAM_BONUS_BASE - 1), flags, () => hacknet.upgradeRam(index, 1)),
-            candidate("core", hacknet.getCoreUpgradeCost(index, 1), node.production * (coreFactor(node.cores) - 1), flags, () => hacknet.upgradeCore(index, 1)),
+            candidate("level", hacknet.getLevelUpgradeCost(index, 1), node.production / node.level, flags, budget, () => hacknet.upgradeLevel(index, 1)),
+            candidate("ram", hacknet.getRamUpgradeCost(index, 1), node.production * (RAM_BONUS_BASE - 1), flags, budget, () => hacknet.upgradeRam(index, 1)),
+            candidate("core", hacknet.getCoreUpgradeCost(index, 1), node.production * (coreFactor(node.cores) - 1), flags, budget, () => hacknet.upgradeCore(index, 1)),
         );
     });
-
-    if (count < hacknet.maxNumNodes() && multiplier > 0) {
-        candidates.push(candidate("server", newNodeCost, HASHES_PER_LEVEL * multiplier, flags, () => hacknet.purchaseNode() !== -1));
-    }
 
     return candidates.filter(option => option !== null).sort((a, b) => a.paybackHours - b.paybackHours)[0] || null;
 }
@@ -137,13 +192,14 @@ function bestOption(ns, flags) {
  * @param {number} cost
  * @param {number} extraHashesPerSecond
  * @param {Record<string, any>} flags
+ * @param {number} budget
  * @param {() => boolean} buy
  * @returns {Option | null}
  */
-function candidate(kind, cost, extraHashesPerSecond, flags, buy) {
+function candidate(kind, cost, extraHashesPerSecond, flags, budget, buy) {
     if (!Number.isFinite(cost) || cost <= 0 || !(extraHashesPerSecond > 0)) return null;
 
-    return { kind, cost, paybackHours: cost / (extraHashesPerSecond * flags["hash-value"]) / 3600, buy };
+    return { kind, cost, paybackHours: cost / (extraHashesPerSecond * flags["hash-value"]) / 3600, budget, buy };
 }
 
 /** @param {number} cores */
@@ -152,18 +208,12 @@ function coreFactor(cores) {
 }
 
 /**
- * What the game multiplies base production by (your Hacknet multipliers), worked out from a server's real output.
- * Needed to price a brand new server.
+ * What your servers earn per second if every hash is sold at --hash-value.
  * @param {HacknetNodeStats[]} stats
+ * @param {Record<string, any>} flags
  */
-function productionMultiplier(stats) {
-    for (const node of stats) {
-        const idle = 1 - node.ramUsed / node.ram;
-        const base = HASHES_PER_LEVEL * node.level * Math.pow(RAM_BONUS_BASE, Math.log2(node.ram)) * (1 + (node.cores - 1) / 5) * idle;
-        if (base > 0 && node.production > 0) return node.production / base;
-    }
-
-    return 0;
+function incomePerSecond(stats, flags) {
+    return stats.reduce((sum, node) => sum + node.production, 0) * flags["hash-value"];
 }
 
 /**
@@ -171,8 +221,9 @@ function productionMultiplier(stats) {
  * hashes are nearly full and not being spent, extra capacity stops production being wasted.
  * @param {NS} ns
  * @param {Record<string, any>} flags
+ * @param {State} state
  */
-function ensureCache(ns, flags) {
+function ensureCache(ns, flags, state) {
     const hacknet = ns.hacknet;
     if (hacknet.numNodes() === 0) return;
 
@@ -186,7 +237,7 @@ function ensureCache(ns, flags) {
         if (Number.isFinite(cost) && (!cheapest || cost < cheapest.cost)) cheapest = { node, cost };
     }
 
-    if (cheapest && cheapest.cost <= available(ns, flags)) hacknet.upgradeCache(cheapest.node, 1);
+    if (cheapest && cheapest.cost <= upgradeBudget(ns, flags) && hacknet.upgradeCache(cheapest.node, 1)) state.bought.cache++;
 }
 
 /**
@@ -204,11 +255,18 @@ function spendHashes(ns, flags) {
     }
 }
 
-/** @param {NS} ns */
-function statusLine(ns) {
+/**
+ * @param {NS} ns
+ * @param {Record<string, any>} flags
+ * @param {State} state
+ */
+function statusLine(ns, flags, state) {
     const hacknet = ns.hacknet;
-    let rate = 0;
-    for (let node = 0; node < hacknet.numNodes(); node++) rate += hacknet.getNodeStats(node).production;
+    const stats = Array.from({ length: hacknet.numNodes() }, (_, node) => hacknet.getNodeStats(node));
+    const rate = stats.reduce((sum, node) => sum + node.production, 0);
+    const nextServer = hacknet.getPurchaseNodeCost();
+    const bought = Object.entries(state.bought).filter(([, count]) => count > 0).map(([kind, count]) => `${count} ${kind}`).join(", ") || "nothing";
 
-    return `${hacknet.numNodes()} servers | ${rate.toFixed(3)} hashes/s | hashes ${hacknet.numHashes().toFixed(1)}/${hacknet.hashCapacity().toFixed(0)}`;
+    return `${stats.length} servers | ${rate.toFixed(3)} hashes/s (about $${Math.round(rate * flags["hash-value"]).toLocaleString("en-US")}/s) | `
+        + `hashes ${hacknet.numHashes().toFixed(1)}/${hacknet.hashCapacity().toFixed(0)} | next server $${Number.isFinite(nextServer) ? Math.round(nextServer).toLocaleString("en-US") : "n/a"} | bought so far: ${bought}`;
 }
