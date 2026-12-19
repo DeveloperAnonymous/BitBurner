@@ -7,7 +7,7 @@ const SERVICES = [
     { script: "mcp-runner.js", why: "lets Claude run scripts", missing: () => null },
     { script: "propagate.js", why: "roots servers and runs the HWGW batcher", missing: ns => missingFiles(ns, ["batch/hack.js", "batch/grow.js", "batch/weaken.js"]) },
     { script: "contracts.js", why: "solves coding contracts", missing: () => null },
-    { script: "hacknet.js", why: "buys hacknet nodes and upgrades", missing: () => null },
+    { script: "hacknet/hacknet-launcher.js", why: "buys hacknet nodes and upgrades", missing: () => null },
     { script: "buy-servers.js", why: "buys and upgrades cloud servers", missing: () => null },
     // { script: "share-manager.js", why: "fills half of each cloud server with share.js", missing: ns => missingFiles(ns, ["share.js"]) },
     { script: "stock.js", why: "trades stocks on 4S forecasts", missing: missingStockAccess },
