@@ -1,5 +1,5 @@
-const SERVER_SCRIPT = "/hacknet-server.js"; // Hacknet Server manager (hashes)
-const NODE_SCRIPT = "/hacknet.js";          // your regular Hacknet Node manager
+const SERVER_SCRIPT = "/hacknet/hacknet-server.js"; // Hacknet Server manager (hashes)
+const NODE_SCRIPT = "/hacknet/hacknet.js";          // your regular Hacknet Node manager
 const HACKNET_SERVER_SOURCE_FILE = 9;
 
 /**
