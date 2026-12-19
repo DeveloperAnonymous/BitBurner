@@ -16,6 +16,8 @@ export async function main(ns) {
     }
 
     ns.scriptKill(STOCK_SCRIPT, "home");
+    ns.scriptKill("hacknet.js", "home");
+    ns.scriptKill("buy-server.js", "home");
 
     const proceeds = ns.stock.getSymbols().reduce((total, sym) => total + sellPosition(ns, sym), 0);
     ns.tprint(`pre-install.js: stopped ${STOCK_SCRIPT}, sold stocks for $${ns.format.number(proceeds)}. Cash $${ns.format.number(ns.getServerMoneyAvailable("home"))}`);
