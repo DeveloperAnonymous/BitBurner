@@ -23,9 +23,9 @@ export const DIVISION_PLANS = [
         industry: "Agriculture",
         role: "material",
         firstRound: 1,
-        officeSize: { 1: 4, 2: 8 },
+        officeSize: { 1: 4, 2: 6 },
         warehouseLevel: { 1: 3, 2: 10 },
-        adverts: { 1: 2, 2: 8 },
+        adverts: { 1: 2, 2: 4 },
     },
     {
         name: "Chem",
@@ -47,16 +47,25 @@ export const DIVISION_PLANS = [
     },
 ];
 
-/** One-time unlocks to buy, in priority order, from the round given. */
+/**
+ * Share of current funds a new division may cost, counting every city's office and warehouse and its unlocks.
+ * Below that it waits for a later round: a half-built division earns nothing and leaves no money for the others.
+ */
+export const DIVISION_FUND_SHARE = 0.8;
+
+/**
+ * One-time unlocks to buy, in priority order, from the round given and once the named division exists.
+ * @type {{ name: CorpUnlockName, firstRound: number, division: string }[]}
+ */
 export const UNLOCK_PLAN = [
-    { name: /** @type {CorpUnlockName} */ ("Smart Supply"), firstRound: 1 },
-    { name: /** @type {CorpUnlockName} */ ("Export"), firstRound: 2 },
+    { name: "Smart Supply", firstRound: 1, division: "Agri" },
+    { name: "Export", firstRound: 2, division: "Chem" },
 ];
 
 /** @type {Record<number, Partial<Record<CorpUpgradeName, number>>>} level caps for rounds before GROWTH_ROUND */
 export const UPGRADE_LEVELS = {
     1: { "Smart Storage": 3 },
-    2: { "Smart Storage": 10, "Smart Factories": 10 },
+    2: { "Smart Storage": 5, "Smart Factories": 3 },
 };
 
 /** @type {CorpUpgradeName[]} levelled upgrades bought from GROWTH_ROUND on, in priority order */

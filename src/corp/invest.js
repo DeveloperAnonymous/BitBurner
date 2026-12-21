@@ -74,7 +74,8 @@ function acceptOffer(ns, round, offer, reason) {
 }
 
 /**
- * What the round still needs before an offer may be accepted.
+ * What the round still needs before an offer may be accepted. A division still waiting for funds does not count,
+ * because the offer is what pays for it.
  * @param {NS} ns
  * @param {number} round
  * @returns {string | null}
@@ -83,7 +84,9 @@ function unreadyReason(ns, round) {
     const owned = ns.corporation.getCorporation().divisions;
 
     for (const plan of plannedDivisions(round)) {
-        const reason = owned.includes(plan.name) ? divisionUnreadyReason(ns, plan, round) : `${plan.name} not created`;
+        if (!owned.includes(plan.name)) continue;
+
+        const reason = divisionUnreadyReason(ns, plan, round);
         if (reason) return reason;
     }
 

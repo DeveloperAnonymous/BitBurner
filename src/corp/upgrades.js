@@ -30,14 +30,16 @@ export async function main(ns) {
 
 /**
  * Buys planned unlocks in order and stops at the first one funds cannot cover yet, so nothing else is bought
- * before it.
+ * before it. Unlocks for a division that does not exist yet are not due.
  * @param {NS} ns
  * @param {number} round
- * @returns {boolean} whether every planned unlock is owned
+ * @returns {boolean} whether every unlock that is due is owned
  */
 function buyUnlocks(ns, round) {
-    const planned = UNLOCK_PLAN.filter(unlock => unlock.firstRound <= round);
-    for (const unlock of planned) {
+    const owned = ns.corporation.getCorporation().divisions;
+
+    const due = UNLOCK_PLAN.filter(unlock => unlock.firstRound <= round && owned.includes(unlock.division));
+    for (const unlock of due) {
         if (ns.corporation.hasUnlock(unlock.name)) continue;
 
         const cost = ns.corporation.getUnlockCost(unlock.name);

@@ -1,8 +1,11 @@
+import { DIVISION_FUND_SHARE, UNLOCK_PLAN } from "/corp/config.js";
 import { fail, guarded, money, plannedDivisions, relay, roundArgument } from "/corp/lib.js";
 
+/** @typedef {import("/corp/config.js").DivisionPlan} DivisionPlan */
+
 /**
- * One-shot task started by /corp/start.js: creates the divisions planned for this round, opens an office in
- * every city and buys a warehouse next to each office, as far as funds allow.
+ * One-shot task started by /corp/start.js: creates the divisions planned for this round once their whole setup
+ * is affordable, opens an office in every city and buys a warehouse next to each office.
  * args: [round]
  * @param {NS} ns
  */
@@ -14,7 +17,7 @@ export async function main(ns) {
     const cities = Object.values(ns.enums.CityName);
 
     for (const plan of plannedDivisions(round)) {
-        if (!ensureDivision(ns, plan.name, plan.industry)) continue;
+        if (!ensureDivision(ns, plan)) continue;
 
         for (const city of cities) {
             ensureOffice(ns, plan.name, city);
@@ -25,21 +28,48 @@ export async function main(ns) {
 
 /**
  * @param {NS} ns
- * @param {string} divisionName
- * @param {CorpIndustryName} industry
+ * @param {DivisionPlan} plan
  * @returns {boolean} whether the division exists afterwards
  */
-function ensureDivision(ns, divisionName, industry) {
-    if (ns.corporation.getCorporation().divisions.includes(divisionName)) return true;
+function ensureDivision(ns, { name, industry }) {
+    const { divisions, funds } = ns.corporation.getCorporation();
+    if (divisions.includes(name)) return true;
 
     const cost = ns.corporation.getIndustryData(industry).startingCost;
-    if (!canAfford(ns, cost)) return false;
+    const neededFunds = (cost + expansionCost(ns) + unlockCost(ns, name)) / DIVISION_FUND_SHARE;
+    if (funds < neededFunds) {
+        relay(ns, `${name} waits for funds of ${money(ns, neededFunds)}, now ${money(ns, funds)}`);
 
-    if (!guarded(ns, `expandIndustry ${industry}`, () => ns.corporation.expandIndustry(industry, divisionName))) return false;
+        return false;
+    }
 
-    relay(ns, `created ${divisionName} (${industry}) for ${money(ns, cost)}`);
+    if (!guarded(ns, `expandIndustry ${industry}`, () => ns.corporation.expandIndustry(industry, name))) return false;
+
+    relay(ns, `created ${name} (${industry}) for ${money(ns, cost)}`);
 
     return true;
+}
+
+/**
+ * @param {NS} ns
+ * @returns {number} cost of an office and warehouse in every city but the first, which comes with the division
+ */
+function expansionCost(ns) {
+    const { officeInitialCost, warehouseInitialCost } = ns.corporation.getConstants();
+    const addedCities = Object.values(ns.enums.CityName).length - 1;
+
+    return addedCities * (officeInitialCost + warehouseInitialCost);
+}
+
+/**
+ * @param {NS} ns
+ * @param {string} divisionName
+ * @returns {number} cost of the unlocks still missing for this division
+ */
+function unlockCost(ns, divisionName) {
+    return UNLOCK_PLAN
+        .filter(unlock => unlock.division === divisionName && !ns.corporation.hasUnlock(unlock.name))
+        .reduce((sum, unlock) => sum + ns.corporation.getUnlockCost(unlock.name), 0);
 }
 
 /**
