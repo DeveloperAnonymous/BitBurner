@@ -51,15 +51,26 @@ const CRACKERS = [
  * @typedef {{ ram: number, endsAt: number }} HeldRam
  * @typedef {{ stolen: number, hacks: number, late: Map<string, number>, cancelled: Map<string, number>, since: number }} Tally
  * @typedef {{
- *   scriptRam: ScriptRam, shareThreadRam: number, hosts: string[], reserves: Map<string, number>,
+ *   scriptRam: ScriptRam, shareThreadRam: number, homeRamLimit: number, hosts: string[], reserves: Map<string, number>,
  *   plans: Map<string, TargetPlan>, prepTargets: string[], prepBudget: number, states: Map<string, TargetState>,
  *   pending: PendingJob[], held: HeldRam[], tally: Tally, jobCounter: number
  * }} Batcher
  */
 
-/** @param {NS} ns */
+/**
+ * Usage: run propagate.js [homeRamLimitGb]. homeRamLimitGb caps the RAM the batch jobs hold on home; without it
+ * they may fill everything outside HOME_RESERVE_FRACTION.
+ * @param {NS} ns
+ */
 export async function main(ns) {
     ns.disableLog("ALL");
+
+    const [homeRamLimit = Infinity] = ns.args;
+    if (typeof homeRamLimit !== "number" || !(homeRamLimit >= 0)) {
+        ns.tprint(`propagate.js takes an optional home RAM limit in GB, got ${JSON.stringify(ns.args)}`);
+
+        return;
+    }
 
     let scriptRam = readScriptRam(ns);
     while (scriptRam === null) {
@@ -68,7 +79,7 @@ export async function main(ns) {
     }
 
     ns.port.clear(REPORT_PORT);
-    const batcher = newBatcher(scriptRam, ns.getScriptRam(SHARE_SCRIPT, "home"));
+    const batcher = newBatcher({ scriptRam, shareThreadRam: ns.getScriptRam(SHARE_SCRIPT, "home"), homeRamLimit });
     let nextReplanAt = 0;
     let nextStatusAt = Date.now() + STATUS_MS;
 
@@ -94,14 +105,12 @@ export async function main(ns) {
 }
 
 /**
- * @param {ScriptRam} scriptRam
- * @param {number} shareThreadRam
+ * @param {{ scriptRam: ScriptRam, shareThreadRam: number, homeRamLimit: number }} settings
  * @returns {Batcher}
  */
-function newBatcher(scriptRam, shareThreadRam) {
+function newBatcher(settings) {
     return {
-        scriptRam,
-        shareThreadRam,
+        ...settings,
         hosts: [],
         reserves: new Map(),
         plans: new Map(),
@@ -191,6 +200,7 @@ function replan(ns, batcher) {
 
     const plans = batcher.prepBudget === 0 ? readyOnly : planTargets(readyTargets, budget - Math.max(batcher.prepBudget, prepRamInUse(batcher)), costs);
     batcher.plans = new Map(plans.map(plan => [plan.target.name, plan]));
+    if (plans.length === 0 && batcher.prepTargets.length === 0) reportFailure(ns, `no target has a batch that fits in ${ns.format.ram(budget)}; waiting for more RAM`);
 
     for (const [target, state] of batcher.states) {
         if (state.mode === "batch" && (!batcher.plans.has(target) || hasDrifted(ns, target, state))) {
@@ -525,7 +535,8 @@ function describeCounts(counts) {
 }
 
 /**
- * RAM our batches may use: every host's whole threads, less other scripts and unclaimed share reserves.
+ * RAM our batches may use: every host's whole threads, less other scripts and unclaimed share reserves, and on
+ * home no more than the home RAM limit.
  * @param {NS} ns
  * @param {Batcher} batcher
  */
@@ -533,20 +544,35 @@ function batchBudget(ns, batcher) {
     const threadRam = largestThreadRam(batcher.scriptRam);
 
     return batcher.hosts.reduce((total, host) => {
-        const room = usableRam(ns, host) - (batcher.reserves.get(host) ?? 0) - otherScriptsRam(ns, host);
+        const room = usableRam(ns, host) - (batcher.reserves.get(host) ?? 0) - scriptsRam(ns, host, process => !isBatchScript(process));
+        const allowed = Math.min(room, batchRamLimit(batcher, host));
 
-        return total + Math.floor(Math.max(0, room) / threadRam) * threadRam;
+        return total + Math.floor(Math.max(0, allowed) / threadRam) * threadRam;
     }, 0);
+}
+
+/**
+ * @param {Batcher} batcher
+ * @param {string} host
+ */
+function batchRamLimit(batcher, host) {
+    return host === "home" ? batcher.homeRamLimit : Infinity;
 }
 
 /**
  * @param {NS} ns
  * @param {string} host
+ * @param {(process: ProcessInfo) => boolean} isCounted
  */
-function otherScriptsRam(ns, host) {
+function scriptsRam(ns, host, isCounted) {
     return ns.ps(host)
-        .filter(process => !BATCH_SCRIPTS.includes(`/${process.filename}`))
+        .filter(isCounted)
         .reduce((total, process) => total + ns.getScriptRam(process.filename, host) * process.threads, 0);
+}
+
+/** @param {ProcessInfo} process */
+function isBatchScript(process) {
+    return BATCH_SCRIPTS.includes(`/${process.filename}`);
 }
 
 /**
@@ -715,9 +741,22 @@ function unclaimedShareReserves(ns, hosts, shareThreadRam) {
 function freeRamByHost(ns, batcher) {
     return new Map(batcher.hosts.map(host => {
         const unclaimedReserve = batcher.reserves.get(host) ?? 0;
+        const free = usableRam(ns, host) - ns.getServerUsedRam(host) - unclaimedReserve;
 
-        return [host, Math.max(0, usableRam(ns, host) - ns.getServerUsedRam(host) - unclaimedReserve)];
+        return [host, Math.max(0, Math.min(free, unusedBatchRamLimit(ns, batcher, host)))];
     }));
+}
+
+/**
+ * @param {NS} ns
+ * @param {Batcher} batcher
+ * @param {string} host
+ */
+function unusedBatchRamLimit(ns, batcher, host) {
+    const limit = batchRamLimit(batcher, host);
+    if (limit === Infinity) return Infinity;
+
+    return limit - scriptsRam(ns, host, isBatchScript);
 }
 
 /**

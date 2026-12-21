@@ -27,7 +27,7 @@ export async function main(ns) {
  * @returns {string}
  */
 function start(ns, { script, why, missing }) {
-    if (ns.isRunning(script, "home")) return `  running  ${script}`;
+    if (isRunningWithAnyArgs(ns, script)) return `  running  ${script}`;
 
     const reason = missing(ns);
     if (reason !== null) return `  skipped  ${script} (needs ${reason})`;
@@ -36,6 +36,14 @@ function start(ns, { script, why, missing }) {
     if (pid === 0) return `  FAILED   ${script}: needs ${ns.getScriptRam(script)} GB, home has ${ns.getServerMaxRam("home") - ns.getServerUsedRam("home")} GB free`;
 
     return `  started  ${script} (pid ${pid}) - ${why}`;
+}
+
+/**
+ * @param {NS} ns
+ * @param {string} script
+ */
+function isRunningWithAnyArgs(ns, script) {
+    return ns.ps("home").some(process => process.filename === script);
 }
 
 /**

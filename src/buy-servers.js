@@ -13,6 +13,12 @@ const WAIT_MS = 15000;
 export async function main(ns) {
     ns.disableLog("ALL");
 
+    if (ns.cloud.getServerLimit() === 0) {
+        ns.tprint("buy-servers.js: this BitNode allows no cloud servers; exiting");
+
+        return;
+    }
+
     while (!isFullyUpgraded(ns)) {
         const purchase = nextPurchase(ns, ns.getServerMoneyAvailable("home") * SPEND_FRACTION);
         if (purchase === null) {

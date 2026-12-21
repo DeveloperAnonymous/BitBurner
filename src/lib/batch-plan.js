@@ -100,6 +100,17 @@ export function batchRamMs(target, threads, costs) {
 }
 
 /**
+ * RAM held just before a batch lands, when all four of its jobs run.
+ * @param {BatchThreads} threads
+ * @param {ScriptRam} scriptRam
+ */
+function batchPeakRam(threads, scriptRam) {
+    const weakenThreads = threads.hackWeakenThreads + threads.growWeakenThreads;
+
+    return threads.hackThreads * scriptRam.hackRam + threads.growThreads * scriptRam.growRam + weakenThreads * scriptRam.weakenRam;
+}
+
+/**
  * @param {TargetStats} target
  * @param {number} hackThreads
  */
@@ -110,14 +121,15 @@ export function expectedMoneyPerBatch(target, hackThreads) {
 /**
  * Splits ramBudget across targets to earn the most money per second. Each target lands one batch every intervalMs,
  * no faster than its pacing allows. Solved with a Lagrange multiplier on RAM: every target picks the batch size
- * worth most at that RAM price, and the price is bisected until the plan fits.
+ * worth most at that RAM price, and the price is bisected until the plan fits. Batch sizes whose four jobs do not
+ * fit in ramBudget together are left out: stretching the interval lowers their average RAM, never their peak.
  * @param {TargetStats[]} targets
  * @param {number} ramBudget
  * @param {Costs} costs
  * @returns {TargetPlan[]} best earners first
  */
 export function planTargets(targets, ramBudget, costs) {
-    const options = targets.map(target => batchOptions(target, costs));
+    const options = targets.map(target => batchOptions(target, costs).filter(option => option.peakRam <= ramBudget));
     let cheap = 0;
     let dear = Math.max(...options.flat().map(option => option.money / option.ramMs), 0);
     if (dear === 0) return [];
@@ -136,7 +148,7 @@ export function planTargets(targets, ramBudget, costs) {
 }
 
 /**
- * @typedef {{ target: TargetStats, threads: BatchThreads, money: number, ramMs: number, intervalMs: number }} BatchOption
+ * @typedef {{ target: TargetStats, threads: BatchThreads, money: number, ramMs: number, peakRam: number, intervalMs: number }} BatchOption
  */
 
 /**
@@ -152,7 +164,14 @@ function batchOptions(target, costs) {
 
     for (let hackThreads = 1; hackThreads <= largest; hackThreads = nextHackThreads(hackThreads, largest)) {
         const threads = batchThreads(target, hackThreads);
-        options.push({ target, threads, money: expectedMoneyPerBatch(target, hackThreads), ramMs: batchRamMs(target, threads, costs), intervalMs });
+        options.push({
+            target,
+            threads,
+            money: expectedMoneyPerBatch(target, hackThreads),
+            ramMs: batchRamMs(target, threads, costs),
+            peakRam: batchPeakRam(threads, costs.scriptRam),
+            intervalMs,
+        });
     }
 
     return options;
