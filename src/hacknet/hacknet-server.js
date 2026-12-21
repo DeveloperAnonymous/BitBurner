@@ -26,8 +26,9 @@ const RAM_BONUS_BASE = 1.07;   // production x1.07 for each doubling of a server
  *   --payback anything it buys must pay for itself within this many hours
  * New servers may use all of your money above --reserve. To let it use everything, add --all.
  *
- * run /hacknet-server.js [--all] [--spend "Sell for Money"] [--target <server>] [--budget 0.5] [--reserve 0]
+ * run /hacknet-server.js [--sell-only] [--all] [--spend "Sell for Money"] [--target <server>] [--budget 0.5] [--reserve 0]
  *                       [--payback 4] [--server-overhead 2] [--hash-value 250000]
+ *   --sell-only     spend no money at all: no servers, upgrades or cache, only hashes go to --spend
  *   --all           shorthand for --budget 1 --reserve 0 --payback no limit: spend money on anything that pays back
  *   --spend         the hash upgrade to spend hashes on (exact name; the script lists the valid ones if you get it wrong)
  *   --target        server for upgrades that need one ("Reduce Minimum Security", "Increase Maximum Money")
@@ -38,7 +39,7 @@ const RAM_BONUS_BASE = 1.07;   // production x1.07 for each doubling of a server
  */
 export async function main(ns) {
     ns.disableLog("ALL");
-    const flags = ns.flags([["all", false], ["spend", "Sell for Money"], ["target", ""], ["budget", 0.5], ["reserve", 0], ["payback", 4], ["server-overhead", 2], ["hash-value", 250000]]);
+    const flags = ns.flags([["sell-only", false], ["all", false], ["spend", "Sell for Money"], ["target", ""], ["budget", 0.5], ["reserve", 0], ["payback", 4], ["server-overhead", 2], ["hash-value", 250000]]);
     if (flags.all) {
         flags.budget = 1;
         flags.reserve = 0;
@@ -49,9 +50,9 @@ export async function main(ns) {
 
     const state = { lastStatus: 0, bought: { server: 0, level: 0, ram: 0, core: 0, cache: 0 } };
     while (true) {
-        buyServersAndUpgrades(ns, flags, state);
+        if (!flags["sell-only"]) buyServersAndUpgrades(ns, flags, state);
         spendHashes(ns, flags);
-        ensureCache(ns, flags, state);   // after spending, so full hashes that were about to be spent don't trigger a purchase
+        if (!flags["sell-only"]) ensureCache(ns, flags, state);   // after spending, so full hashes that were about to be spent don't trigger a purchase
 
         const now = Date.now();
         if (now - state.lastStatus > CONFIG.statusEveryMs) {
